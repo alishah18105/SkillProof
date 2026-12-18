@@ -1,0 +1,1 @@
+"""SkillProof FastAPI backend package."""

@@ -1,0 +1,56 @@
+rules_version = '2';
+
+// ============================================================================
+// LEGACY / UNUSED — SkillProof now uses private Supabase Storage
+// (`skillproof-documents`) routed exclusively through FastAPI.
+// Do NOT deploy Firebase Storage rules unless re-enabling Firebase Storage.
+// ============================================================================
+
+// SkillProof Firebase Storage Security Rules
+// Deploy with: firebase deploy --only storage
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Helper: signed-in user matches the path owner UID
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    // Helper: allowed CV/document MIME types
+    function isAllowedDocumentType() {
+      return request.resource.contentType.matches('application/pdf')
+        || request.resource.contentType.matches('application/msword')
+        || request.resource.contentType.matches('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    }
+
+    // Helper: max 5 MB for documents
+    function isUnder5MB() {
+      return request.resource.size <= 5 * 1024 * 1024;
+    }
+
+    // Helper: allowed avatar MIME types and max 2 MB
+    function isAllowedImage() {
+      return request.resource.contentType.matches('image/(jpeg|png|webp)')
+        && request.resource.size <= 2 * 1024 * 1024;
+    }
+
+    // Private user documents (CVs, certificates, etc.)
+    match /users/{userId}/documents/{fileName} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isAllowedDocumentType() && isUnder5MB();
+      allow delete: if isOwner(userId);
+    }
+
+    // User profile avatars
+    match /users/{userId}/avatars/{fileName} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isAllowedImage();
+      allow delete: if isOwner(userId);
+    }
+
+    // Deny everything else by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
