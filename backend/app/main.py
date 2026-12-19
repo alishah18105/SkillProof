@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
@@ -9,10 +10,13 @@ from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.core.security import init_firebase_admin
 
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     init_firebase_admin()
+    logger.info("Allowed CORS origins: %s", settings.cors_origins_list)
     yield
 
 
@@ -29,7 +33,12 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_origins_list,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-Firebase-AppCheck"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Accept",
+            "X-Firebase-AppCheck",
+        ],
     )
 
     register_exception_handlers(app)

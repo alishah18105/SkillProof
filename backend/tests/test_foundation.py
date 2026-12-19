@@ -400,6 +400,57 @@ class BackendFoundationTests(unittest.TestCase):
     def test_firebase_admin_fails_gracefully_without_credentials(self) -> None:
         self.assertIsNone(init_firebase_admin())
 
+    def test_cors_preflight_allows_production_vercel_origin(self) -> None:
+        origin = "https://skillproof-virid-kappa.vercel.app"
+        res = self.client.options(
+            "/api/v1/auth/me",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.headers.get("access-control-allow-origin"), origin)
+        self.assertEqual(res.headers.get("access-control-allow-credentials"), "true")
+
+        allow_methods = {
+            m.strip().upper()
+            for m in (res.headers.get("access-control-allow-methods") or "").split(",")
+        }
+        for method in ("GET", "POST", "PATCH", "DELETE", "OPTIONS"):
+            self.assertIn(method, allow_methods)
+
+        allow_headers = {
+            h.strip().lower()
+            for h in (res.headers.get("access-control-allow-headers") or "").split(",")
+        }
+        for header in ("authorization", "content-type", "accept", "x-firebase-appcheck"):
+            self.assertIn(header, allow_headers)
+
+        # Disallowed origin must still be rejected
+        bad = self.client.options(
+            "/api/v1/auth/me",
+            headers={
+                "Origin": "https://evil.example.com",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertIsNone(bad.headers.get("access-control-allow-origin"))
+
+    def test_cors_origins_parsing_normalizes_and_rejects_wildcard(self) -> None:
+        s1 = Settings(
+            CORS_ORIGINS=' "https://skillproof-virid-kappa.vercel.app/" , *, http://localhost:5173/ '
+        )
+        self.assertIn("https://skillproof-virid-kappa.vercel.app", s1.cors_origins_list)
+        self.assertIn("http://localhost:5173", s1.cors_origins_list)
+        self.assertNotIn("*", s1.cors_origins_list)
+
+        s2 = Settings(CORS_ORIGINS='["https://skillproof-virid-kappa.vercel.app/"]')
+        self.assertEqual(s2.cors_origins_list, ["https://skillproof-virid-kappa.vercel.app"])
+
 
 if __name__ == "__main__":
     unittest.main()

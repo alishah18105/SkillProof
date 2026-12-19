@@ -1,3 +1,4 @@
+import json
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
@@ -6,6 +7,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 _ENV_FILE = BACKEND_DIR / ".env"
+
+# Explicit production frontend origin (never wildcard when allow_credentials=True)
+DEFAULT_PRODUCTION_ORIGINS: List[str] = [
+    "https://skillproof-virid-kappa.vercel.app",
+]
 
 
 class Settings(BaseSettings):
@@ -24,7 +30,10 @@ class Settings(BaseSettings):
     API_V1_PREFIX: str = "/api/v1"
 
     # CORS
-    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    CORS_ORIGINS: str = (
+        "https://skillproof-virid-kappa.vercel.app,"
+        "http://localhost:5173,http://127.0.0.1:5173"
+    )
 
     # Firebase Admin SDK
     FIREBASE_PROJECT_ID: str = ""
@@ -52,7 +61,32 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> List[str]:
-        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        """Parse and normalize explicit CORS origins (never allows wildcard `*`).
+
+        Supports comma-separated values or JSON arrays, strips whitespace,
+        surrounding quotes, and trailing slashes so exact Origin matching succeeds.
+        """
+        raw = self.CORS_ORIGINS.strip()
+        items: List[str] = []
+
+        if raw.startswith("[") and raw.endswith("]"):
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    items = [str(o) for o in parsed]
+            except Exception:
+                items = raw[1:-1].split(",")
+        elif raw:
+            items = raw.split(",")
+
+        normalized: List[str] = []
+        for candidate in [*items, *DEFAULT_PRODUCTION_ORIGINS]:
+            cleaned = candidate.strip().strip('"').strip("'").rstrip("/")
+            if not cleaned or cleaned == "*":
+                continue
+            if cleaned not in normalized:
+                normalized.append(cleaned)
+        return normalized
 
     @property
     def hr_allowed_domains_list(self) -> List[str]:
