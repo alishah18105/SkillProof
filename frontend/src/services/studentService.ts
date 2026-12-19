@@ -1,5 +1,15 @@
 import { apiClient } from "@/lib/api";
 
+export interface StudentJobMatchSummary {
+  job_id: string;
+  title: string;
+  company_name: string | null;
+  match_percentage: number | null;
+  matched_skills: string[];
+  missing_skills: string[];
+  has_required_skills: boolean;
+}
+
 export interface StudentDashboardSummary {
   user: {
     id: string;
@@ -10,6 +20,8 @@ export interface StudentDashboardSummary {
     completed_assessments: number;
     pending_assessments: number;
     verified_skills: number;
+    confirmed_skills: number;
+    available_jobs: number;
     cv_uploaded: boolean;
   };
   cv: {
@@ -17,9 +29,23 @@ export interface StudentDashboardSummary {
     filename: string | null;
     uploaded_at: string | null;
   };
+  cv_extraction: {
+    status: "succeeded" | "failed" | null;
+    extracted_at: string | null;
+    error_message: string | null;
+    extracted_skills_count: number;
+  };
+  skills: {
+    has_confirmed_skills: boolean;
+    total_confirmed: number;
+    total_unconfirmed: number;
+    by_category: Record<string, string[]>;
+  };
+  job_matches: StudentJobMatchSummary[];
   profile_completion: {
     has_full_name: boolean;
     has_cv: boolean;
+    has_confirmed_skills: boolean;
     completed_steps: number;
     total_steps: number;
   };

@@ -11,6 +11,11 @@ from app.core.errors import AppError
 from app.db.supabase import SupabaseClient, get_supabase_client
 from app.schemas.auth import UserProfile
 from app.schemas.job import StudentJobListResponse, StudentJobResponse
+from app.schemas.skills import (
+    ConfirmSkillsRequest,
+    CVAnalyzeResponse,
+    StudentSkillsResponse,
+)
 from app.schemas.student import (
     SignedUrlResponse,
     StudentCVMetadata,
@@ -27,6 +32,11 @@ from app.services.storage_service import (
     build_user_cv_path,
     get_storage_service,
     validate_cv_file,
+)
+from app.services.student_skills_service import (
+    analyze_student_cv,
+    confirm_student_skills,
+    get_student_skills,
 )
 
 logger = logging.getLogger(__name__)
@@ -49,7 +59,7 @@ async def get_student_dashboard_summary(
     current_user: UserProfile = Depends(require_student),
     db: SupabaseClient = Depends(get_supabase_client),
 ) -> dict:
-    """Student summary endpoint reflecting real persisted profile and CV state."""
+    """Student summary endpoint reflecting real profile, CV, skills, and job match state."""
     profile_row = await _get_student_profile_row(db, current_user.id)
     cv_storage_path = profile_row.get("cv_storage_path") if profile_row else None
     cv_uploaded = bool(cv_storage_path)
@@ -57,6 +67,31 @@ async def get_student_dashboard_summary(
     cv_uploaded_at = profile_row.get("cv_uploaded_at") if profile_row and cv_uploaded else None
     has_full_name = len((current_user.full_name or "").strip()) >= 2
 
+    skills_data = await get_student_skills(db, current_user.id)
+    confirmed_count = len(skills_data.confirmed_skills)
+    skills_by_category: dict = {}
+    for sk in skills_data.confirmed_skills:
+        skills_by_category.setdefault(sk.category, []).append(sk.name)
+
+    jobs_resp = await list_published_jobs_for_students(db, student_user_id=current_user.id)
+    job_matches = [
+        {
+            "job_id": j.id,
+            "title": j.title,
+            "company_name": j.company_name,
+            "match_percentage": j.match.match_percentage if j.match else None,
+            "matched_skills": j.match.matched_skills if j.match else [],
+            "missing_skills": j.match.missing_skills if j.match else [],
+            "has_required_skills": j.match.has_required_skills if j.match else len(j.required_skills) > 0,
+        }
+        for j in jobs_resp.jobs
+    ]
+    if jobs_resp.has_confirmed_skills:
+        job_matches.sort(
+            key=lambda m: (m["match_percentage"] is None, -(m["match_percentage"] or 0))
+        )
+
+    latest = skills_data.latest_extraction
     return {
         "user": {
             "id": current_user.id,
@@ -66,7 +101,9 @@ async def get_student_dashboard_summary(
         "stats": {
             "completed_assessments": 0,
             "pending_assessments": 0,
-            "verified_skills": 0,
+            "verified_skills": 0,  # Assessment-verified only (never CV/confirmed!)
+            "confirmed_skills": confirmed_count,
+            "available_jobs": len(jobs_resp.jobs),
             "cv_uploaded": cv_uploaded,
         },
         "cv": {
@@ -74,11 +111,25 @@ async def get_student_dashboard_summary(
             "filename": cv_filename,
             "uploaded_at": cv_uploaded_at,
         },
+        "cv_extraction": {
+            "status": latest.status if latest else None,
+            "extracted_at": latest.extracted_at if latest else None,
+            "error_message": latest.error_message if latest and latest.status == "failed" else None,
+            "extracted_skills_count": len(latest.extracted_payload.skills) if latest and latest.status == "succeeded" else 0,
+        },
+        "skills": {
+            "has_confirmed_skills": confirmed_count > 0,
+            "total_confirmed": confirmed_count,
+            "total_unconfirmed": len(skills_data.unconfirmed_skills),
+            "by_category": skills_by_category,
+        },
+        "job_matches": job_matches[:5],
         "profile_completion": {
             "has_full_name": has_full_name,
             "has_cv": cv_uploaded,
-            "completed_steps": int(has_full_name) + int(cv_uploaded),
-            "total_steps": 2,
+            "has_confirmed_skills": confirmed_count > 0,
+            "completed_steps": int(has_full_name) + int(cv_uploaded) + int(confirmed_count > 0),
+            "total_steps": 3,
         },
     }
 
@@ -225,13 +276,42 @@ async def delete_student_cv(
     return {"message": "CV deleted successfully."}
 
 
+@router.post("/cv/analyze", response_model=CVAnalyzeResponse)
+async def analyze_cv_endpoint(
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+    storage: SupabaseStorageService = Depends(get_storage_service),
+) -> CVAnalyzeResponse:
+    """Extract text from the student's private CV and run Gemini skill extraction."""
+    return await analyze_student_cv(db, storage, current_user.id)
+
+
+@router.get("/skills", response_model=StudentSkillsResponse)
+async def get_skills_endpoint(
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> StudentSkillsResponse:
+    """Return the authenticated student's extracted and confirmed skills."""
+    return await get_student_skills(db, current_user.id)
+
+
+@router.put("/skills/confirm", response_model=StudentSkillsResponse)
+async def confirm_skills_endpoint(
+    payload: ConfirmSkillsRequest,
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> StudentSkillsResponse:
+    """Explicitly confirm, edit, add, or remove the student's skill list."""
+    return await confirm_student_skills(db, current_user.id, payload.skills)
+
+
 @router.get("/jobs", response_model=StudentJobListResponse)
 async def list_student_published_jobs(
     current_user: UserProfile = Depends(require_student),
     db: SupabaseClient = Depends(get_supabase_client),
 ) -> StudentJobListResponse:
-    """List published (open) jobs available to authenticated students."""
-    return await list_published_jobs_for_students(db)
+    """List published (open) jobs with deterministic skill matching for confirmed skills."""
+    return await list_published_jobs_for_students(db, student_user_id=current_user.id)
 
 
 @router.get("/jobs/{job_id}", response_model=StudentJobResponse)
@@ -240,5 +320,7 @@ async def get_student_published_job(
     current_user: UserProfile = Depends(require_student),
     db: SupabaseClient = Depends(get_supabase_client),
 ) -> StudentJobResponse:
-    """Retrieve details of a single published (open) job for an authenticated student."""
-    return await get_published_job_for_student(db, job_id)
+    """Retrieve details and deterministic skill match for a single published job."""
+    return await get_published_job_for_student(
+        db, job_id, student_user_id=current_user.id
+    )

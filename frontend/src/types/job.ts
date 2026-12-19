@@ -1,3 +1,5 @@
+import type { JobSkillMatch } from "@/types/skills";
+
 export type EmploymentType = "Full-time" | "Part-time" | "Internship";
 export type WorkArrangement = "Remote" | "On-site" | "Hybrid";
 export type JobCreateStatus = "draft" | "published";
@@ -90,4 +92,10 @@ export interface StudentJob {
   assessment_required: boolean;
   assessment_duration_mins: number | null;
   published_at: string | null;
+  match?: JobSkillMatch | null;
+}
+
+export interface StudentJobListResponse {
+  jobs: StudentJob[];
+  has_confirmed_skills: boolean;
 }

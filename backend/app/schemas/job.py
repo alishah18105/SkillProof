@@ -5,6 +5,8 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.schemas.skills import JobSkillMatch
+
 EmploymentType = Literal["Full-time", "Part-time", "Internship"]
 WorkArrangement = Literal["Remote", "On-site", "Hybrid"]
 JobCreateStatus = Literal["draft", "published"]
@@ -168,7 +170,9 @@ class StudentJobResponse(BaseModel):
     assessment_required: bool = False
     assessment_duration_mins: Optional[int] = None
     published_at: Optional[datetime] = None
+    match: Optional[JobSkillMatch] = None
 
 
 class StudentJobListResponse(BaseModel):
     jobs: List[StudentJobResponse]
+    has_confirmed_skills: bool = False

@@ -6,6 +6,7 @@ import type {
   JobPayload,
   JobUpdatePayload,
   StudentJob,
+  StudentJobListResponse,
 } from "@/types/job";
 
 export async function fetchHRDashboardSummary(): Promise<HRDashboardSummary> {
@@ -39,9 +40,8 @@ export async function closeHRJob(jobId: string): Promise<Job> {
   return apiClient.post<Job>(`/hr/jobs/${encodeURIComponent(jobId)}/close`);
 }
 
-export async function listStudentPublishedJobs(): Promise<StudentJob[]> {
-  const res = await apiClient.get<{ jobs: StudentJob[] }>("/student/jobs");
-  return res.jobs;
+export async function listStudentPublishedJobs(): Promise<StudentJobListResponse> {
+  return apiClient.get<StudentJobListResponse>("/student/jobs");
 }
 
 export async function getStudentPublishedJob(jobId: string): Promise<StudentJob> {

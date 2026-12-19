@@ -48,6 +48,7 @@ const ARRANGEMENT_OPTIONS: ("All" | WorkArrangement)[] = [
 
 export function StudentJobsPage() {
   const [jobs, setJobs] = useState<StudentJob[]>([]);
+  const [hasConfirmedSkills, setHasConfirmedSkills] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,7 +63,8 @@ export function StudentJobsPage() {
     setError(null);
     try {
       const data = await listStudentPublishedJobs();
-      setJobs(data);
+      setJobs(data.jobs);
+      setHasConfirmedSkills(data.has_confirmed_skills);
     } catch (err) {
       setError(
         err instanceof Error
@@ -204,6 +206,18 @@ export function StudentJobsPage() {
         </CardContent>
       </Card>
 
+      {/* Prompt to review CV skills if not yet confirmed */}
+      {!loading && !error && !hasConfirmedSkills && jobs.length > 0 && (
+        <Alert variant="info">
+          <AlertCircle className="h-4 w-4" />
+          <AlertTitle>Complete your CV skill review to see your job match.</AlertTitle>
+          <AlertDescription>
+            Go to <strong>Profile &amp; CV</strong> to analyze your resume and confirm
+            your skills. Match percentages appear once you confirm them.
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Error state */}
       {error && (
         <Alert variant="destructive">
@@ -336,18 +350,57 @@ export function StudentJobsPage() {
                 </p>
 
                 <div className="space-y-3">
-                  <div className="flex flex-wrap gap-1.5">
-                    {job.required_skills.map((skill) => (
-                      <Badge key={`req-${skill}`} variant="student">
-                        {skill}
-                      </Badge>
-                    ))}
-                    {job.optional_skills.map((skill) => (
-                      <Badge key={`opt-${skill}`} variant="secondary">
-                        {skill}
-                      </Badge>
-                    ))}
-                  </div>
+                  {job.match && job.match.has_required_skills && job.match.match_percentage !== null ? (
+                    <>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-foreground">
+                          Skill Match: {job.match.match_percentage}%
+                        </span>
+                        <span className="text-muted-foreground">
+                          {job.match.matched_skills.length}/
+                          {job.match.matched_skills.length + job.match.missing_skills.length}{" "}
+                          required
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {job.match.matched_skills.map((skill) => (
+                          <Badge key={`m-${skill}`} variant="hr">
+                            {skill} ✓
+                          </Badge>
+                        ))}
+                        {job.match.missing_skills.map((skill) => (
+                          <Badge key={`miss-${skill}`} variant="destructive">
+                            {skill} ✕
+                          </Badge>
+                        ))}
+                        {job.optional_skills.map((skill) => (
+                          <Badge key={`opt-${skill}`} variant="secondary">
+                            {skill} (optional)
+                          </Badge>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap gap-1.5">
+                        {job.required_skills.map((skill) => (
+                          <Badge key={`req-${skill}`} variant="student">
+                            {skill}
+                          </Badge>
+                        ))}
+                        {job.optional_skills.map((skill) => (
+                          <Badge key={`opt-${skill}`} variant="secondary">
+                            {skill} (optional)
+                          </Badge>
+                        ))}
+                      </div>
+                      {!hasConfirmedSkills && (
+                        <p className="text-[11px] text-muted-foreground">
+                          Complete your CV skill review to see your job match.
+                        </p>
+                      )}
+                    </>
+                  )}
 
                   <div className="flex items-center justify-between border-t pt-2.5 text-xs">
                     <span className="text-muted-foreground">

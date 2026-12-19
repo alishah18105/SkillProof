@@ -187,6 +187,86 @@ export function StudentJobDetailModal({
                 )}
               </div>
 
+              {/* Skill Match Breakdown */}
+              {job.match ? (
+                job.match.has_required_skills && job.match.match_percentage !== null ? (
+                  <div className="space-y-3 rounded-lg border bg-card p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-semibold text-foreground">
+                          Skill Match: {job.match.match_percentage}%
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          Based on your confirmed skills against required skills
+                          (optional skills do not affect this score).
+                        </p>
+                      </div>
+                      <Badge
+                        variant={
+                          job.match.match_percentage >= 75
+                            ? "hr"
+                            : job.match.match_percentage >= 40
+                              ? "student"
+                              : "outline"
+                        }
+                        className="text-sm font-semibold"
+                      >
+                        {job.match.match_percentage}%
+                      </Badge>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full bg-student transition-all"
+                        style={{ width: `${job.match.match_percentage}%` }}
+                      />
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-medium text-foreground">
+                          Matched ({job.match.matched_skills.length})
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {job.match.matched_skills.length > 0 ? (
+                            job.match.matched_skills.map((skill) => (
+                              <Badge key={`m-${skill}`} variant="hr">
+                                {skill} ✓
+                              </Badge>
+                            ))
+                          ) : (
+                            <span className="text-xs text-muted-foreground">None yet</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-medium text-foreground">
+                          Missing ({job.match.missing_skills.length})
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {job.match.missing_skills.length > 0 ? (
+                            job.match.missing_skills.map((skill) => (
+                              <Badge key={`miss-${skill}`} variant="destructive">
+                                {skill} ✕
+                              </Badge>
+                            ))
+                          ) : (
+                            <span className="text-xs text-hr">All required skills matched!</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border bg-muted/30 p-4 text-xs text-muted-foreground">
+                    This role does not list mandatory required skills, so no match
+                    percentage is calculated.
+                  </div>
+                )
+              ) : (
+                <div className="rounded-lg border border-dashed bg-muted/30 p-4 text-xs text-muted-foreground">
+                  Complete your CV skill review to see your job match.
+                </div>
+              )}
+
               {/* Assessment requirement */}
               <div className="flex items-start gap-3 rounded-lg border bg-student-soft/60 p-4">
                 <ClipboardCheck className="mt-0.5 h-5 w-5 shrink-0 text-student" />
