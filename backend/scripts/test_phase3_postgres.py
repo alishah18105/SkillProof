@@ -56,6 +56,7 @@ def psql(
 ) -> subprocess.CompletedProcess:
     cmd = [
         "psql",
+        "-q",
         "-v",
         "ON_ERROR_STOP=1",
         "-X",
