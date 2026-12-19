@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
+  Archive,
   Briefcase,
   CheckCircle2,
   ClipboardCheck,
@@ -13,6 +14,8 @@ import {
   MapPin,
   Pencil,
   Plus,
+  RotateCcw,
+  Trash2,
   Users,
   XCircle,
 } from "lucide-react";
@@ -30,10 +33,13 @@ import {
 } from "@/components/ui/card";
 import { JobFormModal } from "@/modules/hr/components/JobFormModal";
 import {
+  archiveHRJob,
   closeHRJob,
   createHRJob,
+  deleteHRJob,
   listHRJobs,
   publishHRJob,
+  reopenHRJob,
   updateHRJob,
 } from "@/services/jobService";
 import type {
@@ -43,7 +49,13 @@ import type {
   JobUpdatePayload,
 } from "@/types/job";
 
-type FilterTab = "all" | "published" | "draft" | "closed";
+type FilterTab = "all" | "published" | "draft" | "closed" | "archived";
+type ConfirmActionType = "close" | "reopen" | "archive" | "delete";
+
+interface PendingConfirm {
+  type: ConfirmActionType;
+  job: Job;
+}
 
 const STATUS_BADGE_MAP: Record<
   Job["status"],
@@ -55,7 +67,13 @@ const STATUS_BADGE_MAP: Record<
   archived: { label: "Archived", variant: "outline" },
 };
 
-const EMPTY_COUNTS: JobCounts = { all: 0, published: 0, draft: 0, closed: 0 };
+const EMPTY_COUNTS: JobCounts = {
+  all: 0,
+  published: 0,
+  draft: 0,
+  closed: 0,
+  archived: 0,
+};
 
 export function HRJobsPage() {
   const [activeTab, setActiveTab] = useState<FilterTab>("all");
@@ -64,6 +82,7 @@ export function HRJobsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingJob, setEditingJob] = useState<Job | null>(null);
@@ -129,14 +148,31 @@ export function HRJobsPage() {
     }
   }
 
-  async function handleClose(job: Job) {
+  async function executeConfirmedAction(action: ConfirmActionType, job: Job) {
     setBusyJobId(job.id);
     try {
-      await closeHRJob(job.id);
-      toast.success(`"${job.title}" has been closed.`);
+      if (action === "close") {
+        await closeHRJob(job.id);
+        toast.success(`"${job.title}" has been closed.`);
+      } else if (action === "reopen") {
+        await reopenHRJob(job.id);
+        toast.success(`"${job.title}" is now reopened and visible to students.`);
+      } else if (action === "archive") {
+        await archiveHRJob(job.id);
+        toast.success(`"${job.title}" has been archived. All history is preserved.`);
+      } else if (action === "delete") {
+        await deleteHRJob(job.id);
+        toast.success(`"${job.title}" has been permanently deleted.`);
+      }
+      setPendingConfirm(null);
       await loadJobs(activeTab);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not close job.");
+      toast.error(
+        err instanceof Error ? err.message : `Could not ${action} job.`
+      );
+      if (action === "delete") {
+        await loadJobs(activeTab);
+      }
     } finally {
       setBusyJobId(null);
     }
@@ -147,6 +183,7 @@ export function HRJobsPage() {
     { key: "published", label: "Published", count: counts.published },
     { key: "draft", label: "Drafts", count: counts.draft },
     { key: "closed", label: "Closed", count: counts.closed },
+    { key: "archived", label: "Archived", count: counts.archived },
   ];
 
   return (
@@ -396,7 +433,7 @@ export function HRJobsPage() {
                         Edit
                       </Button>
 
-                      {(job.status === "draft" || job.status === "closed") && (
+                      {job.status === "draft" && (
                         <Button
                           type="button"
                           variant="hr"
@@ -418,29 +455,191 @@ export function HRJobsPage() {
                         </Button>
                       )}
 
+                      {(job.status === "closed" || job.status === "archived") && (
+                        <Button
+                          type="button"
+                          variant="hr"
+                          size="sm"
+                          onClick={() => setPendingConfirm({ type: "reopen", job })}
+                          disabled={isBusy || !job.assessment_ready}
+                          title={
+                            !job.assessment_ready
+                              ? "Approve the 30-MCQ assessment before reopening"
+                              : undefined
+                          }
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Reopen Job
+                        </Button>
+                      )}
+
                       {job.status === "published" && (
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
-                          onClick={() => void handleClose(job)}
+                          onClick={() => setPendingConfirm({ type: "close", job })}
                           disabled={isBusy}
-                          className="text-destructive hover:text-destructive"
                         >
-                          {isBusy ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <XCircle className="h-3.5 w-3.5" />
-                          )}
+                          <XCircle className="h-3.5 w-3.5" />
                           Close
                         </Button>
                       )}
+
+                      {job.status !== "archived" && !job.can_delete && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setPendingConfirm({ type: "archive", job })}
+                          disabled={isBusy}
+                        >
+                          <Archive className="h-3.5 w-3.5" />
+                          Archive
+                        </Button>
+                      )}
+
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setPendingConfirm({ type: "delete", job })}
+                        disabled={isBusy}
+                        className="text-destructive hover:text-destructive"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete
+                      </Button>
                     </div>
                   </div>
                 </CardContent>
               </Card>
             );
           })}
+        </div>
+      )}
+
+      {/* Confirmation dialog for Close, Reopen, Archive, and Delete */}
+      {pendingConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !busyJobId) {
+              setPendingConfirm(null);
+            }
+          }}
+        >
+          <Card className="w-full max-w-md shadow-xl">
+            <CardHeader>
+              <CardTitle className="text-base">
+                {pendingConfirm.type === "close"
+                  ? "Close Job Posting?"
+                  : pendingConfirm.type === "reopen"
+                    ? "Reopen Job Posting?"
+                    : pendingConfirm.type === "archive"
+                      ? "Archive Job Posting?"
+                      : pendingConfirm.job.can_delete
+                        ? "Delete Job Permanently?"
+                        : "Cannot Permanently Delete Job"}
+              </CardTitle>
+              <CardDescription className="text-xs font-medium text-foreground">
+                {pendingConfirm.job.title}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4 text-sm text-muted-foreground">
+              {pendingConfirm.type === "close" && (
+                <p>
+                  Closing this role removes it from student listings and pauses new applications. Existing applicants, assessment scores, and recruitment statuses remain preserved, and you can reopen it later.
+                </p>
+              )}
+
+              {pendingConfirm.type === "reopen" && (
+                <p>
+                  Reopening makes this role visible to students again and accepts new applications. All existing applicants, assessment attempts, scores, and recruitment statuses remain unchanged.
+                </p>
+              )}
+
+              {pendingConfirm.type === "archive" && (
+                <p>
+                  Archiving hides this job from active listings and prevents new applications while permanently preserving all applicant records, assessment attempts, and scores.
+                </p>
+              )}
+
+              {pendingConfirm.type === "delete" && pendingConfirm.job.can_delete && (
+                <Alert variant="destructive">
+                  <AlertCircle className="h-4 w-4" />
+                  <AlertDescription className="text-xs">
+                    This action cannot be undone. Deleting this job will also remove any unused draft or approved assessment template attached to it. (Jobs with applicants, assessment attempts, or locked templates are always protected.)
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {pendingConfirm.type === "delete" && !pendingConfirm.job.can_delete && (
+                <Alert>
+                  <Lock className="h-4 w-4" />
+                  <AlertDescription className="text-xs">
+                    {pendingConfirm.job.delete_blocked_reason ||
+                      "This job contains protected recruitment or assessment history and cannot be permanently deleted."}{" "}
+                    You can safely <strong>Archive</strong> this job instead.
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={Boolean(busyJobId)}
+                  onClick={() => setPendingConfirm(null)}
+                >
+                  Cancel
+                </Button>
+
+                {pendingConfirm.type === "delete" && !pendingConfirm.job.can_delete ? (
+                  pendingConfirm.job.status !== "archived" ? (
+                    <Button
+                      type="button"
+                      variant="hr"
+                      disabled={Boolean(busyJobId)}
+                      onClick={() =>
+                        void executeConfirmedAction("archive", pendingConfirm.job)
+                      }
+                    >
+                      {busyJobId === pendingConfirm.job.id && (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      )}
+                      Archive Instead
+                    </Button>
+                  ) : null
+                ) : (
+                  <Button
+                    type="button"
+                    variant={pendingConfirm.type === "delete" ? "destructive" : "hr"}
+                    disabled={Boolean(busyJobId)}
+                    onClick={() =>
+                      void executeConfirmedAction(
+                        pendingConfirm.type,
+                        pendingConfirm.job
+                      )
+                    }
+                  >
+                    {busyJobId === pendingConfirm.job.id && (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    )}
+                    {pendingConfirm.type === "close"
+                      ? "Confirm Close"
+                      : pendingConfirm.type === "reopen"
+                        ? "Confirm Reopen"
+                        : pendingConfirm.type === "archive"
+                          ? "Confirm Archive"
+                          : "Delete Permanently"}
+                  </Button>
+                )}
+              </div>
+            </CardContent>
+          </Card>
         </div>
       )}
 

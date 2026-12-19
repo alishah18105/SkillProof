@@ -168,6 +168,27 @@ class FakePhase3Supabase:
                 updated.append(dict(row))
         return updated
 
+    async def delete(self, table: str, filters: Dict[str, str]) -> List[Dict[str, Any]]:
+        if table != "jobs":
+            return []
+        deleted: List[Dict[str, Any]] = []
+        for jid, row in list(self.jobs.items()):
+            if not self._matches(row, filters):
+                continue
+            # Simulate PostgreSQL triggers prevent_locked_job_delete & prevent_locked_template_delete
+            tpl = next((t for t in self.templates.values() if t["job_id"] == jid), None)
+            if tpl and tpl["status"] == "locked":
+                raise AppError("db", 502, "DATABASE_ERROR", rpc_code="JOB_HAS_LOCKED_ASSESSMENT")
+            if any(a["job_id"] == jid and a["assessment_type"] == "job_assigned" for a in self.assessments.values()):
+                raise AppError("db", 502, "DATABASE_ERROR", rpc_code="JOB_HAS_ASSESSMENT_ATTEMPTS")
+            if tpl and tpl["status"] == "approved":
+                raise AppError("db", 502, "DATABASE_ERROR", rpc_code="TEMPLATE_APPROVED_REQUIRES_DRAFT")
+            if tpl:
+                self.template_questions = [q for q in self.template_questions if q["template_id"] != tpl["id"]]
+                self.templates.pop(tpl["id"], None)
+            deleted.append(self.jobs.pop(jid))
+        return deleted
+
     async def rpc(self, fn_name: str, params: Dict[str, Any]) -> Any:
         now = datetime.now(timezone.utc)
         if fn_name == "replace_job_template_questions":
@@ -656,6 +677,133 @@ class Phase3JobAssessmentsTests(unittest.TestCase):
         self.assertEqual(r_cmp.status_code, 200)
         self.assertEqual(len(r_cmp.json()["candidates"]), 2)
         self.assertEqual(r_list.status_code, 200)
+
+    def test_delete_archive_and_reopen_job_lifecycle(self) -> None:
+        # 1. Delete unused draft job with approved (unlocked) template & 0 applicants -> succeeds!
+        unused_job_id = self._create_draft_assessment_job(self.hr_a, title="Mistake Posting")
+        with patch(
+            "app.services.job_assessment_service.generate_job_assessment_mcqs",
+            return_value=(_make_30_questions("DEL"), "gemini-3.5-flash-lite"),
+        ):
+            self.client.post(f"/api/v1/hr/jobs/{unused_job_id}/assessment-template/generate")
+        self.assertEqual(
+            self.client.post(f"/api/v1/hr/jobs/{unused_job_id}/assessment-template/approve").status_code,
+            200,
+        )
+        # Before deletion, can_delete is True (no applicants, no attempts, not locked)
+        r_meta = self.client.get(f"/api/v1/hr/jobs/{unused_job_id}")
+        self.assertTrue(r_meta.json()["can_delete"])
+
+        # Cross-HR and student cannot delete
+        app.dependency_overrides[get_current_user] = lambda: self.hr_b
+        self.assertEqual(self.client.delete(f"/api/v1/hr/jobs/{unused_job_id}").status_code, 403)
+        app.dependency_overrides[get_current_user] = lambda: self.stu_1
+        self.assertEqual(self.client.delete(f"/api/v1/hr/jobs/{unused_job_id}").status_code, 403)
+
+        # Owner HR A deletes cleanly (demotes unused approved template -> draft -> cascade delete)
+        app.dependency_overrides[get_current_user] = lambda: self.hr_a
+        r_del = self.client.delete(f"/api/v1/hr/jobs/{unused_job_id}")
+        self.assertEqual(r_del.status_code, 200)
+        self.assertTrue(r_del.json()["deleted"])
+        self.assertNotIn(unused_job_id, self.db.jobs)
+
+        # 2. Protected job with applicant + locked assessment cannot be deleted
+        job_id = self._create_draft_assessment_job(self.hr_a, title="Protected Role")
+        with patch(
+            "app.services.job_assessment_service.generate_job_assessment_mcqs",
+            return_value=(_make_30_questions("PRO"), "gemini-3.5-flash-lite"),
+        ):
+            self.client.post(f"/api/v1/hr/jobs/{job_id}/assessment-template/generate")
+        self.client.post(f"/api/v1/hr/jobs/{job_id}/assessment-template/approve")
+        self.client.post(f"/api/v1/hr/jobs/{job_id}/publish")
+
+        app.dependency_overrides[get_current_user] = lambda: self.stu_1
+        app_id = self.client.post(f"/api/v1/student/jobs/{job_id}/apply").json()["applicant_id"]
+        session = self.client.post(f"/api/v1/student/jobs/{job_id}/assessment/start").json()
+        aid = session["assessment_id"]
+        ans_21 = [{"question_id": q["id"], "selected_option": "A"} for q in session["questions"][:21]]
+        self.client.post(f"/api/v1/student/job-assessments/{aid}/submit", json={"answers": ans_21})
+
+        app.dependency_overrides[get_current_user] = lambda: self.hr_a
+        self.client.patch(f"/api/v1/hr/applicants/{app_id}/status", json={"status": "shortlisted"})
+
+        r_protected = self.client.get(f"/api/v1/hr/jobs/{job_id}").json()
+        self.assertFalse(r_protected["can_delete"])
+        self.assertIn("locked", r_protected["delete_blocked_reason"].lower())
+
+        r_del_blocked = self.client.delete(f"/api/v1/hr/jobs/{job_id}")
+        self.assertEqual(r_del_blocked.status_code, 409)
+        self.assertEqual(r_del_blocked.json()["error"]["code"], "JOB_HAS_LOCKED_ASSESSMENT")
+        self.assertIn(job_id, self.db.jobs)
+
+        # 3. Close open job -> hidden from students
+        r_close = self.client.post(f"/api/v1/hr/jobs/{job_id}/close")
+        self.assertEqual(r_close.status_code, 200)
+        self.assertEqual(r_close.json()["status"], "closed")
+        app.dependency_overrides[get_current_user] = lambda: self.stu_1
+        self.assertEqual(self.client.get("/api/v1/student/jobs").json()["jobs"], [])
+
+        # 4. Another HR cannot reopen or archive
+        app.dependency_overrides[get_current_user] = lambda: self.hr_b
+        self.assertEqual(self.client.post(f"/api/v1/hr/jobs/{job_id}/reopen").status_code, 403)
+        self.assertEqual(self.client.post(f"/api/v1/hr/jobs/{job_id}/archive").status_code, 403)
+
+        # 5. Reopen closed job -> visible to students & preserves existing applicant/score/status!
+        app.dependency_overrides[get_current_user] = lambda: self.hr_a
+        r_reopen = self.client.post(f"/api/v1/hr/jobs/{job_id}/reopen")
+        self.assertEqual(r_reopen.status_code, 200)
+        self.assertEqual(r_reopen.json()["status"], "published")
+        self.assertIsNone(r_reopen.json()["closed_at"])
+
+        app.dependency_overrides[get_current_user] = lambda: self.stu_1
+        pub_jobs = self.client.get("/api/v1/student/jobs").json()["jobs"]
+        self.assertEqual(len(pub_jobs), 1)
+        self.assertEqual(pub_jobs[0]["id"], job_id)
+
+        app.dependency_overrides[get_current_user] = lambda: self.hr_a
+        detail = self.client.get(f"/api/v1/hr/applicants/{app_id}").json()
+        self.assertEqual(detail["status"], "shortlisted")
+        self.assertEqual(detail["marks_obtained"], 21)
+        self.assertEqual(detail["result_band"], "PASS")
+
+        # 6. Archive preserves history and hides job from students
+        r_arch = self.client.post(f"/api/v1/hr/jobs/{job_id}/archive")
+        self.assertEqual(r_arch.status_code, 200)
+        self.assertEqual(r_arch.json()["status"], "archived")
+        self.assertEqual(self.client.get("/api/v1/hr/jobs?status=archived").json()["counts"]["archived"], 1)
+        app.dependency_overrides[get_current_user] = lambda: self.stu_1
+        self.assertEqual(self.client.get("/api/v1/student/jobs").json()["jobs"], [])
+
+        # 7. Closed job requiring assessment WITHOUT approved template cannot be reopened
+        app.dependency_overrides[get_current_user] = lambda: self.hr_a
+        no_tpl_id = str(uuid.uuid4())
+        self.db.jobs[no_tpl_id] = {
+            "id": no_tpl_id,
+            "hr_user_id": "hr-a",
+            "title": "Closed Unready Job",
+            "description": "Needs assessment approval before reopening.",
+            "required_skills": ["Python"],
+            "optional_skills": [],
+            "employment_type": "Full-time",
+            "work_arrangement": "Remote",
+            "salary_disclosed": False,
+            "assessment_required": True,
+            "assessment_duration_mins": 15,
+            "status": "closed",
+            "published_at": None,
+            "closed_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        r_reopen_blocked = self.client.post(f"/api/v1/hr/jobs/{no_tpl_id}/reopen")
+        self.assertEqual(r_reopen_blocked.status_code, 409)
+        self.assertEqual(r_reopen_blocked.json()["error"]["code"], "ASSESSMENT_NOT_READY")
+
+        # Reopening an already-open job returns 409 JOB_NOT_CLOSED
+        self.client.post(f"/api/v1/hr/jobs/{job_id}/reopen")
+        r_reopen_open = self.client.post(f"/api/v1/hr/jobs/{job_id}/reopen")
+        self.assertEqual(r_reopen_open.status_code, 409)
+        self.assertEqual(r_reopen_open.json()["error"]["code"], "JOB_NOT_CLOSED")
 
 
 if __name__ == "__main__":

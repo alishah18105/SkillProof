@@ -28,6 +28,9 @@ export interface Job {
   assessment_ready: boolean;
   status: JobStatus;
   applicants_count: number;
+  assessments_count: number;
+  can_delete: boolean;
+  delete_blocked_reason: string | null;
   published_at: string | null;
   closed_at: string | null;
   created_at: string | null;
@@ -39,6 +42,7 @@ export interface JobCounts {
   published: number;
   draft: number;
   closed: number;
+  archived: number;
 }
 
 export interface JobListResponse {

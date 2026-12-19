@@ -149,6 +149,9 @@ class JobResponse(BaseModel):
     assessment_ready: bool = True
     status: JobStatus
     applicants_count: int = 0
+    assessments_count: int = 0
+    can_delete: bool = True
+    delete_blocked_reason: Optional[str] = None
     published_at: Optional[datetime] = None
     closed_at: Optional[datetime] = None
     created_at: Optional[datetime] = None

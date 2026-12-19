@@ -80,11 +80,13 @@ class SupabaseClient:
             )
 
         if response.status_code >= 400:
+            rpc_code = extract_rpc_error_code(response)
             logger.error(
-                "Supabase %s %s failed (%s): %s",
+                "Supabase %s %s failed (%s, rpc_code=%s): %s",
                 method,
                 table,
                 response.status_code,
+                rpc_code,
                 response.text[:500],
             )
             details = (
@@ -97,6 +99,7 @@ class SupabaseClient:
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 code="DATABASE_ERROR",
                 details=details,
+                rpc_code=rpc_code,
             )
 
         if not response.text:
