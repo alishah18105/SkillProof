@@ -169,6 +169,40 @@ class FakePhase3Supabase:
         return updated
 
     async def delete(self, table: str, filters: Dict[str, str]) -> List[Dict[str, Any]]:
+        if table == "job_assessment_template_questions":
+            deleted_qs: List[Dict[str, Any]] = []
+            remaining_qs: List[Dict[str, Any]] = []
+            for q in self.template_questions:
+                if self._matches(q, filters):
+                    tpl = self.templates.get(q["template_id"])
+                    if tpl is None:
+                        raise AppError("db", 502, "DATABASE_ERROR", rpc_code="TEMPLATE_APPROVED_REQUIRES_DRAFT")
+                    if tpl["status"] == "locked":
+                        raise AppError("db", 502, "DATABASE_ERROR", rpc_code="TEMPLATE_LOCKED")
+                    if tpl["status"] != "draft":
+                        raise AppError("db", 502, "DATABASE_ERROR", rpc_code="TEMPLATE_APPROVED_REQUIRES_DRAFT")
+                    deleted_qs.append(q)
+                else:
+                    remaining_qs.append(q)
+            self.template_questions = remaining_qs
+            return deleted_qs
+
+        if table == "job_assessment_templates":
+            deleted_tpls: List[Dict[str, Any]] = []
+            for tid, tpl in list(self.templates.items()):
+                if not self._matches(tpl, filters):
+                    continue
+                if tpl["status"] == "locked":
+                    raise AppError("db", 502, "DATABASE_ERROR", rpc_code="TEMPLATE_LOCKED_CANNOT_DELETE")
+                if tpl["status"] != "draft":
+                    raise AppError("db", 502, "DATABASE_ERROR", rpc_code="TEMPLATE_APPROVED_REQUIRES_DRAFT")
+                # Faithfully mirror PostgreSQL ON DELETE CASCADE bug: if child questions still exist
+                # when deleting the parent template, trg_prevent_locked_template_q_mutation sees NULL!
+                if any(q["template_id"] == tid for q in self.template_questions):
+                    raise AppError("db", 502, "DATABASE_ERROR", rpc_code="TEMPLATE_APPROVED_REQUIRES_DRAFT")
+                deleted_tpls.append(self.templates.pop(tid))
+            return deleted_tpls
+
         if table != "jobs":
             return []
         deleted: List[Dict[str, Any]] = []
@@ -184,7 +218,9 @@ class FakePhase3Supabase:
             if tpl and tpl["status"] == "approved":
                 raise AppError("db", 502, "DATABASE_ERROR", rpc_code="TEMPLATE_APPROVED_REQUIRES_DRAFT")
             if tpl:
-                self.template_questions = [q for q in self.template_questions if q["template_id"] != tpl["id"]]
+                # Mirror real PostgreSQL ON DELETE CASCADE order (parent deleted before child trigger fires!)
+                if any(q["template_id"] == tpl["id"] for q in self.template_questions):
+                    raise AppError("db", 502, "DATABASE_ERROR", rpc_code="TEMPLATE_APPROVED_REQUIRES_DRAFT")
                 self.templates.pop(tpl["id"], None)
             deleted.append(self.jobs.pop(jid))
         return deleted
@@ -804,6 +840,50 @@ class Phase3JobAssessmentsTests(unittest.TestCase):
         r_reopen_open = self.client.post(f"/api/v1/hr/jobs/{job_id}/reopen")
         self.assertEqual(r_reopen_open.status_code, 409)
         self.assertEqual(r_reopen_open.json()["error"]["code"], "JOB_NOT_CLOSED")
+
+    def test_delete_closed_job_with_draft_30q_template_and_protect_applicants(self) -> None:
+        # Exact regression for live scenario: closed job with draft template containing 30 questions
+        job_id = self._create_draft_assessment_job(self.hr_a, title="Closed Draft 30Q Role")
+        with patch(
+            "app.services.job_assessment_service.generate_job_assessment_mcqs",
+            return_value=(_make_30_questions("D30"), "gemini-3.5-flash-lite"),
+        ):
+            self.client.post(f"/api/v1/hr/jobs/{job_id}/assessment-template/generate")
+        self.client.post(f"/api/v1/hr/jobs/{job_id}/close")
+
+        r_del = self.client.delete(f"/api/v1/hr/jobs/{job_id}")
+        self.assertEqual(r_del.status_code, 200, r_del.text)
+        self.assertNotIn(job_id, self.db.jobs)
+        self.assertEqual(
+            [q for q in self.db.template_questions if q["question_text"].startswith("D30")],
+            [],
+        )
+
+        # Job with applicant (even without started assessment!) must be protected
+        app_job = self._create_draft_assessment_job(self.hr_a, title="Has Applicant Only")
+        with patch(
+            "app.services.job_assessment_service.generate_job_assessment_mcqs",
+            return_value=(_make_30_questions("APPO"), "gemini-3.5-flash-lite"),
+        ):
+            self.client.post(f"/api/v1/hr/jobs/{app_job}/assessment-template/generate")
+        self.client.post(f"/api/v1/hr/jobs/{app_job}/assessment-template/approve")
+        self.client.post(f"/api/v1/hr/jobs/{app_job}/publish")
+
+        app.dependency_overrides[get_current_user] = lambda: self.stu_1
+        self.client.post(f"/api/v1/student/jobs/{app_job}/apply")
+
+        app.dependency_overrides[get_current_user] = lambda: self.hr_a
+        r_blk = self.client.delete(f"/api/v1/hr/jobs/{app_job}")
+        self.assertEqual(r_blk.status_code, 409)
+        self.assertEqual(r_blk.json()["error"]["code"], "JOB_HAS_APPLICANTS")
+        self.assertIn(app_job, self.db.jobs)
+        # Template questions must remain completely untouched
+        tpl = next(t for t in self.db.templates.values() if t["job_id"] == app_job)
+        self.assertEqual(tpl["status"], "approved")
+        self.assertEqual(
+            len([q for q in self.db.template_questions if q["template_id"] == tpl["id"]]),
+            30,
+        )
 
 
 if __name__ == "__main__":

@@ -604,23 +604,39 @@ async def delete_job(
 ) -> Dict[str, Any]:
     """Permanently delete a job ONLY when it has no applicants, attempts, or locked template.
 
-    Never bypasses database deletion-protection triggers. If a job has an unused
-    approved template (zero applicants and zero attempts), it safely demotes the
-    template to draft so the cascade trigger succeeds; if deletion fails due to a
-    concurrent race, it best-effort restores the template and returns HTTP 409.
+    Never bypasses database deletion-protection triggers. For unused templates
+    (zero applicants and zero attempts):
+    1. If the template is `approved`, safely demote it to `draft` first.
+    2. Delete its questions while the parent template still exists in `draft`
+       status (avoiding PostgreSQL ON DELETE CASCADE firing the question DELETE
+       trigger after the parent template row has already been removed, which
+       sees NULL status and raises TEMPLATE_APPROVED_REQUIRES_DRAFT).
+    3. Delete the empty `draft` template row, then delete the job row.
     """
     existing = await _get_owned_job_row(db, job_id, hr_user_id)
     jid = str(existing["id"])
 
-    applicant_counts = await _fetch_applicant_counts(db, [jid])
-    assessment_counts = await _fetch_assessment_attempt_counts(db, [jid])
-    tpl_meta = await _fetch_template_meta(db, [jid])
-    tpl = tpl_meta.get(jid)
-    tpl_status = str(tpl.get("status")) if tpl and tpl.get("status") else "none"
+    # Fail-closed direct reads (never swallow DB errors during delete checks)
+    applicant_rows = await db.select_many(
+        "applicants",
+        filters={"job_id": f"eq.{jid}"},
+        columns="id",
+    )
+    assessment_rows = await db.select_many(
+        "assessments",
+        filters={"job_id": f"eq.{jid}", "assessment_type": "eq.job_assigned"},
+        columns="id",
+    )
+    tpl_row = await db.select_one(
+        "job_assessment_templates",
+        filters={"job_id": f"eq.{jid}"},
+        columns="id,hr_user_id,status,approved_at,approved_by",
+    )
+    tpl_status = str(tpl_row.get("status")) if tpl_row and tpl_row.get("status") else "none"
 
     can_delete, reason = _compute_delete_eligibility(
-        applicants_count=applicant_counts.get(jid, 0),
-        assessments_count=assessment_counts.get(jid, 0),
+        applicants_count=len(applicant_rows),
+        assessments_count=len(assessment_rows),
         tpl_status=tpl_status,
     )
     if not can_delete:
@@ -628,7 +644,7 @@ async def delete_job(
             "JOB_HAS_LOCKED_ASSESSMENT"
             if tpl_status == "locked"
             else "JOB_HAS_ASSESSMENT_ATTEMPTS"
-            if assessment_counts.get(jid, 0) > 0
+            if len(assessment_rows) > 0
             else "JOB_HAS_APPLICANTS"
         )
         raise AppError(
@@ -638,69 +654,31 @@ async def delete_job(
             details={"can_archive": True},
         )
 
-    demoted_tpl_snapshot: Optional[Dict[str, Any]] = None
-    if tpl and tpl_status == "approved":
-        tpl_row = await db.select_one(
-            "job_assessment_templates",
-            filters={"id": f"eq.{tpl['id']}", "hr_user_id": f"eq.{hr_user_id}"},
-            columns="id,status,approved_at,approved_by",
-        )
-        if tpl_row and tpl_row.get("status") == "approved":
-            demoted_tpl_snapshot = tpl_row
-            await db.update(
-                "job_assessment_templates",
-                filters={
-                    "id": f"eq.{tpl['id']}",
-                    "hr_user_id": f"eq.{hr_user_id}",
-                    "status": "eq.approved",
-                },
-                payload={"status": "draft", "approved_at": None, "approved_by": None},
-            )
+    trigger_messages = {
+        "JOB_HAS_LOCKED_ASSESSMENT": (
+            "JOB_HAS_LOCKED_ASSESSMENT",
+            "This job has a locked assessment template because candidates have started the assessment. Archive it instead.",
+        ),
+        "JOB_HAS_ASSESSMENT_ATTEMPTS": (
+            "JOB_HAS_ASSESSMENT_ATTEMPTS",
+            "This job has candidate assessment attempts on record. Archive it instead.",
+        ),
+        "TEMPLATE_LOCKED": (
+            "JOB_HAS_LOCKED_ASSESSMENT",
+            "This job's assessment template is locked and cannot be deleted. Archive the job instead.",
+        ),
+        "TEMPLATE_LOCKED_CANNOT_DELETE": (
+            "JOB_HAS_LOCKED_ASSESSMENT",
+            "This job's assessment template is locked and cannot be deleted. Archive the job instead.",
+        ),
+        "TEMPLATE_APPROVED_REQUIRES_DRAFT": (
+            "TEMPLATE_APPROVED_REQUIRES_DRAFT",
+            "This job's approved assessment template prevented deletion. Archive the job or move the template to draft first.",
+        ),
+    }
 
-    try:
-        await db.delete(
-            "jobs",
-            filters={"id": f"eq.{jid}", "hr_user_id": f"eq.{hr_user_id}"},
-        )
-    except AppError as exc:
-        # Best-effort restore of unused approved template if delete was blocked concurrently
-        if demoted_tpl_snapshot is not None:
-            try:
-                await db.update(
-                    "job_assessment_templates",
-                    filters={
-                        "id": f"eq.{demoted_tpl_snapshot['id']}",
-                        "hr_user_id": f"eq.{hr_user_id}",
-                        "status": "eq.draft",
-                    },
-                    payload={
-                        "status": "approved",
-                        "approved_at": demoted_tpl_snapshot.get("approved_at"),
-                        "approved_by": demoted_tpl_snapshot.get("approved_by"),
-                    },
-                )
-            except Exception:
-                pass
-
+    def _map_trigger_error(exc: AppError) -> None:
         rpc_code = getattr(exc, "rpc_code", None)
-        trigger_messages = {
-            "JOB_HAS_LOCKED_ASSESSMENT": (
-                "JOB_HAS_LOCKED_ASSESSMENT",
-                "This job has a locked assessment template because candidates have started the assessment. Archive it instead.",
-            ),
-            "JOB_HAS_ASSESSMENT_ATTEMPTS": (
-                "JOB_HAS_ASSESSMENT_ATTEMPTS",
-                "This job has candidate assessment attempts on record. Archive it instead.",
-            ),
-            "TEMPLATE_LOCKED_CANNOT_DELETE": (
-                "JOB_HAS_LOCKED_ASSESSMENT",
-                "This job's assessment template is locked and cannot be deleted. Archive the job instead.",
-            ),
-            "TEMPLATE_APPROVED_REQUIRES_DRAFT": (
-                "TEMPLATE_APPROVED_REQUIRES_DRAFT",
-                "This job's approved assessment template prevented deletion. Archive the job or move the template to draft first.",
-            ),
-        }
         if rpc_code in trigger_messages:
             err_code, err_msg = trigger_messages[rpc_code]
             raise AppError(
@@ -709,6 +687,109 @@ async def delete_job(
                 code=err_code,
                 details={"can_archive": True},
             ) from exc
+
+    demoted_tpl_snapshot: Optional[Dict[str, Any]] = None
+    tpl_id: Optional[str] = str(tpl_row["id"]) if tpl_row and tpl_row.get("id") else None
+
+    if tpl_row and tpl_id:
+        if tpl_status == "approved":
+            updated_rows = await db.update(
+                "job_assessment_templates",
+                filters={
+                    "id": f"eq.{tpl_id}",
+                    "hr_user_id": f"eq.{hr_user_id}",
+                    "status": "eq.approved",
+                },
+                payload={"status": "draft", "approved_at": None, "approved_by": None},
+            )
+            if not updated_rows:
+                latest_tpl = await db.select_one(
+                    "job_assessment_templates",
+                    filters={"id": f"eq.{tpl_id}"},
+                    columns="status",
+                )
+                latest_status = str(latest_tpl.get("status")) if latest_tpl else "none"
+                if latest_status == "locked":
+                    raise AppError(
+                        message=trigger_messages["JOB_HAS_LOCKED_ASSESSMENT"][1],
+                        status_code=status.HTTP_409_CONFLICT,
+                        code="JOB_HAS_LOCKED_ASSESSMENT",
+                        details={"can_archive": True},
+                    )
+                if latest_status != "draft":
+                    raise AppError(
+                        message="Assessment template status changed concurrently. Please refresh and try again.",
+                        status_code=status.HTTP_409_CONFLICT,
+                        code="TEMPLATE_STATE_CONFLICT",
+                        details={"can_archive": True},
+                    )
+            else:
+                demoted_tpl_snapshot = tpl_row
+
+            # Re-verify zero applicants/attempts right after moving approved -> draft
+            # (now apply_for_job cannot create new assessment-required applications).
+            post_apps = await db.select_many(
+                "applicants", filters={"job_id": f"eq.{jid}"}, columns="id"
+            )
+            post_ass = await db.select_many(
+                "assessments",
+                filters={"job_id": f"eq.{jid}", "assessment_type": "eq.job_assigned"},
+                columns="id",
+            )
+            if post_apps or post_ass:
+                if demoted_tpl_snapshot is not None:
+                    try:
+                        await db.update(
+                            "job_assessment_templates",
+                            filters={
+                                "id": f"eq.{tpl_id}",
+                                "hr_user_id": f"eq.{hr_user_id}",
+                                "status": "eq.draft",
+                            },
+                            payload={
+                                "status": "approved",
+                                "approved_at": demoted_tpl_snapshot.get("approved_at"),
+                                "approved_by": demoted_tpl_snapshot.get("approved_by"),
+                            },
+                        )
+                    except Exception:
+                        pass
+                raise AppError(
+                    message=(
+                        "A candidate applied or started an assessment while deletion was in progress. "
+                        "Archive this job instead to preserve history."
+                    ),
+                    status_code=status.HTTP_409_CONFLICT,
+                    code="JOB_HAS_ASSESSMENT_ATTEMPTS" if post_ass else "JOB_HAS_APPLICANTS",
+                    details={"can_archive": True},
+                )
+
+        # Delete child questions while parent template still exists in 'draft' status
+        # so trg_prevent_locked_template_q_mutation sees status = 'draft' (not NULL).
+        try:
+            await db.delete(
+                "job_assessment_template_questions",
+                filters={"template_id": f"eq.{tpl_id}"},
+            )
+            await db.delete(
+                "job_assessment_templates",
+                filters={
+                    "id": f"eq.{tpl_id}",
+                    "hr_user_id": f"eq.{hr_user_id}",
+                    "status": "eq.draft",
+                },
+            )
+        except AppError as exc:
+            _map_trigger_error(exc)
+            raise
+
+    try:
+        await db.delete(
+            "jobs",
+            filters={"id": f"eq.{jid}", "hr_user_id": f"eq.{hr_user_id}"},
+        )
+    except AppError as exc:
+        _map_trigger_error(exc)
         raise
 
     return {"deleted": True, "job_id": jid, "message": "Job posting deleted permanently."}
