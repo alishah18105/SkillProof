@@ -12,7 +12,7 @@ AI-powered skill assessment and recruitment platform with separate **Student** a
 - **Database:** Supabase PostgreSQL (RLS enabled, accessed strictly by FastAPI via `SUPABASE_SECRET_KEY` / legacy `service_role`)
 - **File Storage:** Private Supabase Storage bucket (`skillproof-documents`) routed exclusively through FastAPI with short-lived signed URLs
 - **Security:** Firebase App Check (ready, currently `APP_CHECK_ENFORCED=false` until reCAPTCHA Enterprise is configured)
-- **AI (Phase 2+):** Gemini API (not yet configured)
+- **AI (Gemini):** Configured with official `google-genai` SDK and default model `gemini-3.6-flash` (`GEMINI_MODEL`)
 
 ## Repository Structure
 
@@ -72,15 +72,35 @@ SkillProof/
 2. Generate a **Service Account private key JSON** under **Project settings → Service accounts**. Save it outside Git (e.g. `backend/secrets/` which is gitignored) and reference it via `FIREBASE_CREDENTIALS_PATH` (or `FIREBASE_CREDENTIALS_JSON` in Cloud Run).
 3. Ensure `localhost` and any deployed Hosting domain are listed under **Authentication → Settings → Authorized domains**.
 
-### 3. Backend Setup (FastAPI)
-```powershell
-cd backend
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-copy .env.example .env   # fill in Firebase Admin, Supabase, and HR_INVITE_CODE
-uvicorn app.main:app --reload --port 8000
-```
+### 3. Backend Setup (FastAPI + Gemini)
+1. Clone the repository and move into `backend/`:
+   ```bash
+   git clone https://github.com/alishah18105/SkillProof.git
+   cd SkillProof/backend
+   ```
+2. Create a virtual environment and install backend dependencies:
+   ```powershell
+   python -m venv .venv
+   .venv\Scripts\Activate.ps1    # macOS/Linux: source .venv/bin/activate
+   pip install -r requirements.txt
+   ```
+3. Create your local `backend/.env` from `backend/.env.example`:
+   ```powershell
+   copy .env.example .env        # macOS/Linux: cp .env.example .env
+   ```
+4. Fill in your own local values in `backend/.env` (never commit this file):
+   - `FIREBASE_PROJECT_ID` and `FIREBASE_CREDENTIALS_PATH`
+   - `SUPABASE_URL`, `SUPABASE_SECRET_KEY` (or legacy `SUPABASE_SERVICE_ROLE_KEY`), `SUPABASE_STORAGE_BUCKET`
+   - `HR_INVITE_CODE`
+   - **`GEMINI_API_KEY`** (your personal Gemini API key; `GEMINI_MODEL` defaults to `gemini-3.6-flash`)
+5. Verify Gemini API connectivity using the backend-only diagnostic script:
+   ```powershell
+   python scripts/test_gemini.py
+   ```
+6. Start the FastAPI server:
+   ```powershell
+   uvicorn app.main:app --reload --port 8000
+   ```
 - API Docs: `http://localhost:8000/docs`
 - Health Check: `http://localhost:8000/api/v1/health`
 
