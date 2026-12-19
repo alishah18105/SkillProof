@@ -18,12 +18,15 @@ class AppError(Exception):
         status_code: int = status.HTTP_400_BAD_REQUEST,
         code: str = "APP_ERROR",
         details: Optional[Dict[str, Any]] = None,
+        rpc_code: Optional[str] = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.status_code = status_code
         self.code = code
         self.details = details or {}
+        # Internal-only PostgreSQL RPC error token (never serialized to HTTP responses).
+        self.rpc_code = rpc_code
 
 
 def register_exception_handlers(app: FastAPI) -> None:

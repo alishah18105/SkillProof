@@ -8,6 +8,7 @@ import { Separator } from "@/components/ui/separator";
 import { SkillTagInput } from "@/modules/hr/components/SkillTagInput";
 import type {
   EmploymentType,
+  ExperienceLevel,
   Job,
   JobCreateStatus,
   JobPayload,
@@ -17,6 +18,12 @@ import type {
 
 const EMPLOYMENT_TYPES: EmploymentType[] = ["Full-time", "Part-time", "Internship"];
 const WORK_ARRANGEMENTS: WorkArrangement[] = ["Remote", "On-site", "Hybrid"];
+const EXPERIENCE_LEVELS: ExperienceLevel[] = [
+  "Entry / Intern",
+  "Junior",
+  "Mid-Level",
+  "Senior",
+];
 
 interface JobFormModalProps {
   open: boolean;
@@ -41,12 +48,12 @@ export function JobFormModal({
   const [optionalSkills, setOptionalSkills] = useState<string[]>([]);
   const [employmentType, setEmploymentType] = useState<EmploymentType>("Full-time");
   const [workArrangement, setWorkArrangement] = useState<WorkArrangement>("Remote");
+  const [experienceLevel, setExperienceLevel] = useState<ExperienceLevel | "">("");
   const [location, setLocation] = useState("");
   const [workingHours, setWorkingHours] = useState("");
   const [salaryDisclosed, setSalaryDisclosed] = useState(false);
   const [salaryDetails, setSalaryDetails] = useState("");
   const [assessmentRequired, setAssessmentRequired] = useState(false);
-  const [assessmentDuration, setAssessmentDuration] = useState("45");
   const [status, setStatus] = useState<JobCreateStatus>("draft");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,16 +68,12 @@ export function JobFormModal({
       setOptionalSkills(editingJob.optional_skills);
       setEmploymentType(editingJob.employment_type || "Full-time");
       setWorkArrangement(editingJob.work_arrangement || "Remote");
+      setExperienceLevel(editingJob.experience_level || "");
       setLocation(editingJob.location || "");
       setWorkingHours(editingJob.working_hours || "");
       setSalaryDisclosed(editingJob.salary_disclosed);
       setSalaryDetails(editingJob.salary_details || "");
       setAssessmentRequired(editingJob.assessment_required);
-      setAssessmentDuration(
-        editingJob.assessment_duration_mins
-          ? String(editingJob.assessment_duration_mins)
-          : "45"
-      );
       setStatus(editingJob.status === "published" ? "published" : "draft");
     } else {
       setTitle("");
@@ -79,12 +82,12 @@ export function JobFormModal({
       setOptionalSkills([]);
       setEmploymentType("Full-time");
       setWorkArrangement("Remote");
+      setExperienceLevel("");
       setLocation("");
       setWorkingHours("");
       setSalaryDisclosed(false);
       setSalaryDetails("");
       setAssessmentRequired(false);
-      setAssessmentDuration("45");
       setStatus("draft");
     }
   }, [open, editingJob]);
@@ -109,12 +112,7 @@ export function JobFormModal({
 
     let durationNum: number | null = null;
     if (assessmentRequired) {
-      const parsed = Number(assessmentDuration);
-      if (!Number.isInteger(parsed) || parsed < 15 || parsed > 300) {
-        setError("Assessment duration must be a whole number between 15 and 300 minutes.");
-        return;
-      }
-      durationNum = parsed;
+      durationNum = 15;
     }
 
     const basePayload = {
@@ -124,6 +122,7 @@ export function JobFormModal({
       optional_skills: optionalSkills,
       employment_type: employmentType,
       work_arrangement: workArrangement,
+      experience_level: experienceLevel || null,
       location: location.trim() || null,
       working_hours: workingHours.trim() || null,
       salary_disclosed: salaryDisclosed,
@@ -292,6 +291,23 @@ export function JobFormModal({
               </div>
 
               <div className="space-y-1.5">
+                <Label htmlFor="job-experience-level">Experience level (optional)</Label>
+                <select
+                  id="job-experience-level"
+                  value={experienceLevel}
+                  onChange={(e) => setExperienceLevel(e.target.value as ExperienceLevel | "")}
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <option value="">Not specified</option>
+                  {EXPERIENCE_LEVELS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
                 <Label htmlFor="job-location">Location (optional)</Label>
                 <Input
                   id="job-location"
@@ -390,21 +406,15 @@ export function JobFormModal({
                 </button>
               </div>
               {assessmentRequired && (
-                <div className="space-y-1.5">
-                  <Label htmlFor="job-assessment-duration">
-                    Assessment duration (minutes) *
-                  </Label>
-                  <Input
-                    id="job-assessment-duration"
-                    type="number"
-                    min={15}
-                    max={300}
-                    step={5}
-                    value={assessmentDuration}
-                    onChange={(e) => setAssessmentDuration(e.target.value)}
-                    placeholder="45"
-                    required
-                  />
+                <div className="space-y-2 rounded-md border bg-background p-3 text-xs text-muted-foreground">
+                  <p className="font-medium text-foreground">
+                    Standard Job Assessment Format
+                  </p>
+                  <ul className="list-disc space-y-1 pl-4">
+                    <li>Exactly <strong>30 MCQs</strong> (1 mark each, 30 total marks)</li>
+                    <li>Fixed <strong>15-minute</strong> timed attempt (1 attempt per applicant)</li>
+                    <li>You must generate, review, and approve the assessment before publishing this job</li>
+                  </ul>
                 </div>
               )}
             </div>
@@ -414,13 +424,21 @@ export function JobFormModal({
                 <Label htmlFor="job-status">Initial status</Label>
                 <select
                   id="job-status"
-                  value={status}
+                  value={assessmentRequired ? "draft" : status}
+                  disabled={assessmentRequired}
                   onChange={(e) => setStatus(e.target.value as JobCreateStatus)}
-                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
                 >
                   <option value="draft">Draft (hidden from students)</option>
-                  <option value="published">Published (visible to students)</option>
+                  {!assessmentRequired && (
+                    <option value="published">Published (visible to students)</option>
+                  )}
                 </select>
+                {assessmentRequired && (
+                  <p className="text-xs text-muted-foreground">
+                    Saved as Draft first so you can generate and approve the 30-MCQ assessment.
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -454,7 +472,12 @@ export function JobFormModal({
                 <Button
                   type="button"
                   variant="hr"
-                  disabled={submitting}
+                  disabled={submitting || assessmentRequired}
+                  title={
+                    assessmentRequired
+                      ? "Save as draft first and approve the 30-MCQ assessment before publishing"
+                      : undefined
+                  }
                   onClick={() => void submitWithStatus("published")}
                 >
                   {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
