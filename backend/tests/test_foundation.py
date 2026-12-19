@@ -400,6 +400,82 @@ class BackendFoundationTests(unittest.TestCase):
     def test_firebase_admin_fails_gracefully_without_credentials(self) -> None:
         self.assertIsNone(init_firebase_admin())
 
+    def test_firebase_admin_prefers_file_path_over_invalid_json_env(self) -> None:
+        import json
+        import tempfile
+        from unittest.mock import MagicMock
+
+        from app.core import security
+
+        fake_sa = {
+            "type": "service_account",
+            "project_id": "skillproof-test",
+            "private_key": "-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----\n",
+            "client_email": "test@skillproof-test.iam.gserviceaccount.com",
+        }
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", delete=False, encoding="utf-8"
+        ) as tmp:
+            json.dump(fake_sa, tmp)
+            tmp_path = Path(tmp.name)
+
+        saved_app = security._firebase_app
+        saved_ready = security._firebase_initialized_with_creds
+        saved_err = security._firebase_init_error
+        try:
+            security._firebase_app = None
+            security._firebase_initialized_with_creds = False
+            security._firebase_init_error = None
+
+            mock_app = MagicMock()
+            with (
+                patch.object(security, "settings") as mock_settings,
+                patch.object(security.firebase_admin, "_apps", {}),
+                patch.object(security.credentials, "Certificate") as mock_cert,
+                patch.object(
+                    security.firebase_admin, "initialize_app", return_value=mock_app
+                ),
+            ):
+                mock_settings.FIREBASE_PROJECT_ID = "skillproof-test"
+                mock_settings.FIREBASE_CREDENTIALS_JSON = "{"  # invalid multiline remnant
+                mock_settings.resolve_firebase_credentials_path.return_value = tmp_path
+
+                result = security.init_firebase_admin()
+                self.assertIs(result, mock_app)
+                mock_cert.assert_called_once_with(fake_sa)
+
+            # Invalid JSON with no file path -> clear error, no crash, no secret leak
+            security._firebase_app = None
+            security._firebase_initialized_with_creds = False
+            security._firebase_init_error = None
+            with (
+                patch.object(security, "settings") as mock_settings,
+                patch.object(security.firebase_admin, "_apps", {}),
+            ):
+                mock_settings.FIREBASE_PROJECT_ID = "skillproof-test"
+                mock_settings.FIREBASE_CREDENTIALS_JSON = "{secret-fragment"
+                mock_settings.resolve_firebase_credentials_path.return_value = None
+
+                result2 = security.init_firebase_admin()
+                self.assertIsNone(result2)
+                err = security.get_firebase_init_error() or ""
+                self.assertIn("not valid single-line JSON", err)
+                self.assertNotIn("secret-fragment", err)
+
+            # Missing required service-account fields rejected cleanly
+            bad_err = security._validate_service_account_dict(
+                {"type": "service_account", "project_id": "x"},
+                "FIREBASE_CREDENTIALS_PATH",
+            )
+            self.assertIsNotNone(bad_err)
+            self.assertIn("private_key", bad_err or "")
+        finally:
+            security._firebase_app = saved_app
+            security._firebase_initialized_with_creds = saved_ready
+            security._firebase_init_error = saved_err
+            tmp_path.unlink(missing_ok=True)
+
     def test_cors_preflight_allows_production_vercel_origin(self) -> None:
         origin = "https://skillproof-virid-kappa.vercel.app"
         res = self.client.options(

@@ -158,20 +158,34 @@ CREATE TRIGGER trg_hr_profiles_updated_at
 -- 5. Jobs (future HR Module)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.jobs (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    hr_user_id      TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
-    title           TEXT NOT NULL,
-    description     TEXT NOT NULL DEFAULT '',
-    required_skills TEXT[] NOT NULL DEFAULT '{}',
-    location        TEXT,
-    employment_type TEXT,
-    status          job_status NOT NULL DEFAULT 'draft',
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    id                       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    hr_user_id               TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    title                    TEXT NOT NULL,
+    description              TEXT NOT NULL DEFAULT '',
+    required_skills          TEXT[] NOT NULL DEFAULT '{}',
+    optional_skills          TEXT[] NOT NULL DEFAULT '{}',
+    location                 TEXT,
+    employment_type          TEXT CHECK (employment_type IS NULL OR employment_type IN ('Full-time', 'Part-time', 'Internship')),
+    work_arrangement         TEXT CHECK (work_arrangement IS NULL OR work_arrangement IN ('Remote', 'On-site', 'Hybrid')),
+    working_hours            TEXT,
+    salary_disclosed         BOOLEAN NOT NULL DEFAULT FALSE,
+    salary_details           TEXT,
+    assessment_required      BOOLEAN NOT NULL DEFAULT FALSE,
+    assessment_duration_mins INT,
+    status                   job_status NOT NULL DEFAULT 'draft',
+    published_at             TIMESTAMPTZ,
+    closed_at                TIMESTAMPTZ,
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_jobs_assessment_duration CHECK (
+        (assessment_required = FALSE AND assessment_duration_mins IS NULL)
+        OR (assessment_required = TRUE AND assessment_duration_mins BETWEEN 15 AND 300)
+    )
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_hr_user_id ON public.jobs (hr_user_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON public.jobs (status);
+CREATE INDEX IF NOT EXISTS idx_jobs_status_published_at ON public.jobs (status, published_at DESC NULLS LAST);
 
 DROP TRIGGER IF EXISTS trg_jobs_updated_at ON public.jobs;
 CREATE TRIGGER trg_jobs_updated_at

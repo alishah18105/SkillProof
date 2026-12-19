@@ -14,6 +14,7 @@ import { HRJobsPage } from "@/modules/hr/HRJobsPage";
 import { HRLandingPage } from "@/modules/hr/HRLandingPage";
 import { StudentAssessmentsPage } from "@/modules/student/StudentAssessmentsPage";
 import { StudentDashboardPage } from "@/modules/student/StudentDashboardPage";
+import { StudentJobsPage } from "@/modules/student/StudentJobsPage";
 import { StudentLandingPage } from "@/modules/student/StudentLandingPage";
 import { StudentProfilePage } from "@/modules/student/StudentProfilePage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
@@ -46,6 +47,7 @@ export function App() {
             {/* Student-only protected routes */}
             <Route element={<ProtectedRoute allowedRole="student" />}>
               <Route path="/student/dashboard" element={<StudentDashboardPage />} />
+              <Route path="/student/jobs" element={<StudentJobsPage />} />
               <Route path="/student/profile" element={<StudentProfilePage />} />
               <Route path="/student/assessments" element={<StudentAssessmentsPage />} />
             </Route>

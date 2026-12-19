@@ -2,6 +2,7 @@ import logging
 from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -45,13 +46,17 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def validation_error_handler(
         _: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        issues = jsonable_encoder(exc.errors())
+        first_msg = "Invalid request payload."
+        if issues and isinstance(issues[0], dict) and issues[0].get("msg"):
+            first_msg = str(issues[0]["msg"]).removeprefix("Value error, ").strip()
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content={
                 "error": {
                     "code": "VALIDATION_ERROR",
-                    "message": "Invalid request payload.",
-                    "details": {"issues": exc.errors()},
+                    "message": first_msg,
+                    "details": {"issues": issues},
                 }
             },
         )

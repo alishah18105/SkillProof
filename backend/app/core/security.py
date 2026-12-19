@@ -22,8 +22,47 @@ _firebase_init_error: Optional[str] = None
 _firebase_initialized_with_creds: bool = False
 
 
+_REQUIRED_CREDENTIAL_FIELDS = ("type", "project_id", "private_key", "client_email")
+
+
+def _validate_service_account_dict(cred_dict: Any, source_name: str) -> Optional[str]:
+    """Validate minimal service-account structure without exposing secret values."""
+    if not isinstance(cred_dict, dict):
+        return f"{source_name} must be a JSON object."
+    if cred_dict.get("type") != "service_account":
+        return f"{source_name} must have type='service_account'."
+    missing = [f for f in _REQUIRED_CREDENTIAL_FIELDS if not cred_dict.get(f)]
+    if missing:
+        return f"{source_name} is missing required field(s): {', '.join(missing)}."
+    return None
+
+
+def _init_from_dict(
+    cred_dict: Dict[str, Any], options: Optional[Dict[str, str]], source_name: str
+) -> Optional[firebase_admin.App]:
+    global _firebase_app, _firebase_init_error, _firebase_initialized_with_creds
+    validation_error = _validate_service_account_dict(cred_dict, source_name)
+    if validation_error:
+        _firebase_init_error = validation_error
+        logger.warning(validation_error)
+        return None
+    cred = credentials.Certificate(cred_dict)
+    _firebase_app = firebase_admin.initialize_app(cred, options)
+    _firebase_initialized_with_creds = True
+    _firebase_init_error = None
+    logger.info("Firebase Admin initialized from %s.", source_name)
+    return _firebase_app
+
+
 def init_firebase_admin() -> Optional[firebase_admin.App]:
-    """Initialize Firebase Admin SDK safely once using env vars (never hardcoded)."""
+    """Initialize Firebase Admin SDK safely once using env vars (never hardcoded).
+
+    Resolution order:
+    1. FIREBASE_CREDENTIALS_PATH (preferred for local development when configured
+       and pointing to an existing service-account JSON file).
+    2. FIREBASE_CREDENTIALS_JSON (used by Render / cloud deployments).
+    Never logs raw JSON, private keys, or credential contents.
+    """
     global _firebase_app, _firebase_init_error, _firebase_initialized_with_creds
 
     if _firebase_app is not None:
@@ -44,41 +83,76 @@ def init_firebase_admin() -> Optional[firebase_admin.App]:
             else None
         )
 
-        try:
-            if settings.FIREBASE_CREDENTIALS_JSON.strip():
-                cred_dict = json.loads(settings.FIREBASE_CREDENTIALS_JSON)
-                cred = credentials.Certificate(cred_dict)
-                _firebase_app = firebase_admin.initialize_app(cred, options)
-                _firebase_initialized_with_creds = True
-                _firebase_init_error = None
-                logger.info("Firebase Admin initialized from FIREBASE_CREDENTIALS_JSON.")
-                return _firebase_app
-
-            cred_path = settings.resolve_firebase_credentials_path()
-            if cred_path is not None:
-                if not cred_path.exists():
+        # 1. Prefer local service account JSON file when configured
+        cred_path = settings.resolve_firebase_credentials_path()
+        if cred_path is not None:
+            if not cred_path.exists():
+                _firebase_init_error = (
+                    f"FIREBASE_CREDENTIALS_PATH does not exist: {cred_path}. "
+                    "Place your service account JSON there or leave it empty to use "
+                    "FIREBASE_CREDENTIALS_JSON."
+                )
+                logger.warning(_firebase_init_error)
+            else:
+                try:
+                    raw_text = cred_path.read_text(encoding="utf-8")
+                    cred_dict = json.loads(raw_text)
+                    app = _init_from_dict(
+                        cred_dict, options, "FIREBASE_CREDENTIALS_PATH"
+                    )
+                    if app is not None:
+                        return app
+                except json.JSONDecodeError:
                     _firebase_init_error = (
-                        f"FIREBASE_CREDENTIALS_PATH does not exist: {cred_path}"
+                        f"FIREBASE_CREDENTIALS_PATH is not valid JSON: {cred_path}"
                     )
                     logger.warning(_firebase_init_error)
-                    return None
-                cred = credentials.Certificate(str(cred_path))
-                _firebase_app = firebase_admin.initialize_app(cred, options)
-                _firebase_initialized_with_creds = True
-                _firebase_init_error = None
-                logger.info("Firebase Admin initialized from FIREBASE_CREDENTIALS_PATH.")
-                return _firebase_app
+                except PermissionError:
+                    _firebase_init_error = (
+                        f"Permission denied reading FIREBASE_CREDENTIALS_PATH: {cred_path}"
+                    )
+                    logger.warning(_firebase_init_error)
+                except Exception as exc:
+                    _firebase_init_error = (
+                        f"Failed to initialize Firebase Admin from file ({type(exc).__name__})."
+                    )
+                    logger.warning(_firebase_init_error)
 
+                # If a local file path was explicitly configured and failed, do not
+                # silently mask it unless FIREBASE_CREDENTIALS_JSON is also valid.
+                if not settings.FIREBASE_CREDENTIALS_JSON.strip():
+                    return None
+
+        # 2. Fallback / cloud deployment: single-line FIREBASE_CREDENTIALS_JSON
+        raw_json = settings.FIREBASE_CREDENTIALS_JSON.strip()
+        if raw_json:
+            try:
+                cred_dict = json.loads(raw_json)
+                return _init_from_dict(cred_dict, options, "FIREBASE_CREDENTIALS_JSON")
+            except json.JSONDecodeError:
+                _firebase_init_error = (
+                    "FIREBASE_CREDENTIALS_JSON is not valid single-line JSON. "
+                    "For local development, remove/blank FIREBASE_CREDENTIALS_JSON in "
+                    "backend/.env and use FIREBASE_CREDENTIALS_PATH instead."
+                )
+                logger.warning(_firebase_init_error)
+                return None
+            except Exception as exc:
+                _firebase_init_error = (
+                    "Failed to initialize Firebase Admin from FIREBASE_CREDENTIALS_JSON "
+                    f"({type(exc).__name__})."
+                )
+                logger.warning(_firebase_init_error)
+                return None
+
+        if not _firebase_init_error:
             _firebase_init_error = (
                 "Firebase Admin service account credentials are not configured. "
-                "Set FIREBASE_CREDENTIALS_PATH or FIREBASE_CREDENTIALS_JSON in backend/.env."
+                "Set FIREBASE_CREDENTIALS_PATH (local) or FIREBASE_CREDENTIALS_JSON "
+                "(Render/cloud) in backend/.env."
             )
             logger.warning(_firebase_init_error)
-            return None
-        except Exception as exc:
-            _firebase_init_error = f"Failed to initialize Firebase Admin SDK: {exc}"
-            logger.exception(_firebase_init_error)
-            return None
+        return None
 
 
 def is_firebase_admin_ready() -> bool:

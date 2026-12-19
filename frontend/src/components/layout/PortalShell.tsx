@@ -38,8 +38,9 @@ interface NavItem {
 const PORTAL_NAV: Record<UserRole, NavItem[]> = {
   student: [
     { label: "Dashboard", to: "/student/dashboard", icon: LayoutDashboard },
+    { label: "Explore Jobs", to: "/student/jobs", icon: Briefcase },
+    { label: "Skill Assessment", to: "/student/assessments", icon: ClipboardCheck },
     { label: "Profile & CV", to: "/student/profile", icon: UserCircle },
-    { label: "Assessments", to: "/student/assessments", icon: ClipboardCheck },
   ],
   hr: [
     { label: "Dashboard", to: "/hr/dashboard", icon: LayoutDashboard },
