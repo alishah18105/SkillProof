@@ -10,11 +10,16 @@ from app.api.deps import require_student
 from app.core.errors import AppError
 from app.db.supabase import SupabaseClient, get_supabase_client
 from app.schemas.auth import UserProfile
+from app.schemas.job import StudentJobListResponse, StudentJobResponse
 from app.schemas.student import (
     SignedUrlResponse,
     StudentCVMetadata,
     StudentCVResponse,
     StudentCVUploadResponse,
+)
+from app.services.job_service import (
+    get_published_job_for_student,
+    list_published_jobs_for_students,
 )
 from app.services.storage_service import (
     SupabaseStorageService,
@@ -218,3 +223,22 @@ async def delete_student_cv(
         },
     )
     return {"message": "CV deleted successfully."}
+
+
+@router.get("/jobs", response_model=StudentJobListResponse)
+async def list_student_published_jobs(
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> StudentJobListResponse:
+    """List published (open) jobs available to authenticated students."""
+    return await list_published_jobs_for_students(db)
+
+
+@router.get("/jobs/{job_id}", response_model=StudentJobResponse)
+async def get_student_published_job(
+    job_id: str,
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> StudentJobResponse:
+    """Retrieve details of a single published (open) job for an authenticated student."""
+    return await get_published_job_for_student(db, job_id)
