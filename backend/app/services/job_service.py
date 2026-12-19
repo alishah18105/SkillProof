@@ -23,7 +23,7 @@ from app.services.student_skills_service import get_confirmed_skill_names
 
 JOB_COLUMNS = (
     "id,hr_user_id,title,description,required_skills,optional_skills,"
-    "location,employment_type,work_arrangement,working_hours,"
+    "location,employment_type,work_arrangement,experience_level,working_hours,"
     "salary_disclosed,salary_details,assessment_required,assessment_duration_mins,"
     "status,published_at,closed_at,created_at,updated_at"
 )
@@ -67,9 +67,17 @@ def _to_db_status(api_status: str) -> str:
     return mapped
 
 
-def _serialize_hr_job(row: Dict[str, Any], applicants_count: int = 0) -> JobResponse:
+def _serialize_hr_job(
+    row: Dict[str, Any],
+    applicants_count: int = 0,
+    template_meta: Optional[Dict[str, Any]] = None,
+) -> JobResponse:
     db_status = str(row.get("status") or "draft")
     salary_disclosed = bool(row.get("salary_disclosed"))
+    assessment_required = bool(row.get("assessment_required"))
+    tpl_status = str(template_meta["status"]) if template_meta and template_meta.get("status") else "none"
+    q_count = int(template_meta.get("q_count") or 0) if template_meta else 0
+    assessment_ready = (not assessment_required) or (tpl_status in ("approved", "locked"))
     return JobResponse(
         id=str(row["id"]),
         hr_user_id=str(row["hr_user_id"]),
@@ -79,12 +87,16 @@ def _serialize_hr_job(row: Dict[str, Any], applicants_count: int = 0) -> JobResp
         optional_skills=list(row.get("optional_skills") or []),
         employment_type=row.get("employment_type"),
         work_arrangement=row.get("work_arrangement"),
+        experience_level=row.get("experience_level"),
         location=row.get("location"),
         working_hours=row.get("working_hours"),
         salary_disclosed=salary_disclosed,
         salary_details=row.get("salary_details") if salary_disclosed else None,
-        assessment_required=bool(row.get("assessment_required")),
+        assessment_required=assessment_required,
         assessment_duration_mins=row.get("assessment_duration_mins"),
+        assessment_template_status=tpl_status,  # type: ignore[arg-type]
+        assessment_question_count=q_count,
+        assessment_ready=assessment_ready,
         status=_DB_TO_API_STATUS.get(db_status, "draft"),  # type: ignore[arg-type]
         applicants_count=applicants_count,
         published_at=row.get("published_at"),
@@ -98,6 +110,8 @@ def _serialize_student_job(
     row: Dict[str, Any],
     company_name: Optional[str] = None,
     confirmed_skills: Optional[List[str]] = None,
+    assessment_ready: bool = True,
+    applicant_meta: Optional[Dict[str, Any]] = None,
 ) -> StudentJobResponse:
     salary_disclosed = bool(row.get("salary_disclosed"))
     required_skills = list(row.get("required_skills") or [])
@@ -117,6 +131,7 @@ def _serialize_student_job(
             matched_optional_skills=list(computed["matched_optional_skills"]),  # type: ignore[arg-type]
             has_required_skills=bool(computed["has_required_skills"]),
         )
+    has_applied = applicant_meta is not None
     return StudentJobResponse(
         id=str(row["id"]),
         title=str(row.get("title") or ""),
@@ -126,15 +141,75 @@ def _serialize_student_job(
         optional_skills=optional_skills,
         employment_type=row.get("employment_type"),
         work_arrangement=row.get("work_arrangement"),
+        experience_level=row.get("experience_level"),
         location=row.get("location"),
         working_hours=row.get("working_hours"),
         salary_disclosed=salary_disclosed,
         salary_details=row.get("salary_details") if salary_disclosed else None,
         assessment_required=bool(row.get("assessment_required")),
         assessment_duration_mins=row.get("assessment_duration_mins"),
+        assessment_ready=(not bool(row.get("assessment_required"))) or assessment_ready,
+        has_applied=has_applied,
+        applicant_status=str(applicant_meta.get("status")) if has_applied and applicant_meta.get("status") else None,
+        assessment_id=str(applicant_meta.get("assessment_id")) if has_applied and applicant_meta.get("assessment_id") else None,
+        assessment_status=str(applicant_meta.get("assessment_status")) if has_applied and applicant_meta.get("assessment_status") else None,
         published_at=row.get("published_at") or row.get("created_at"),
         match=match,
     )
+
+
+async def _fetch_template_meta(
+    db: SupabaseClient, job_ids: List[str]
+) -> Dict[str, Dict[str, Any]]:
+    if not job_ids:
+        return {}
+    try:
+        tpl_rows = await db.select_many(
+            "job_assessment_templates",
+            filters={"job_id": f"in.({','.join(job_ids)})"},
+            columns="id,job_id,status",
+        )
+    except Exception:
+        return {}
+    if not tpl_rows:
+        return {}
+    tpl_ids = [str(r["id"]) for r in tpl_rows if r.get("id")]
+    q_counts: Dict[str, int] = {}
+    if tpl_ids:
+        try:
+            q_rows = await db.select_many(
+                "job_assessment_template_questions",
+                filters={"template_id": f"in.({','.join(tpl_ids)})"},
+                columns="template_id",
+            )
+            for qr in q_rows:
+                tid = str(qr.get("template_id") or "")
+                q_counts[tid] = q_counts.get(tid, 0) + 1
+        except Exception:
+            pass
+    return {
+        str(r["job_id"]): {
+            "id": str(r["id"]),
+            "status": str(r.get("status") or "draft"),
+            "q_count": q_counts.get(str(r["id"]), 0),
+        }
+        for r in tpl_rows
+    }
+
+
+async def _ensure_publish_assessment_ready(
+    db: SupabaseClient, job_id: str, assessment_required: bool
+) -> None:
+    if not assessment_required:
+        return
+    meta_map = await _fetch_template_meta(db, [job_id])
+    meta = meta_map.get(job_id)
+    if not meta or meta.get("status") not in ("approved", "locked"):
+        raise AppError(
+            message="Create and approve a 30-MCQ assessment template before publishing this job.",
+            status_code=status.HTTP_409_CONFLICT,
+            code="ASSESSMENT_NOT_READY",
+        )
 
 
 async def _fetch_applicant_counts(
@@ -235,11 +310,15 @@ async def list_hr_jobs(
     else:
         rows = all_rows
 
-    applicant_counts = await _fetch_applicant_counts(
-        db, [str(r["id"]) for r in rows]
-    )
+    job_ids = [str(r["id"]) for r in rows]
+    applicant_counts = await _fetch_applicant_counts(db, job_ids)
+    tpl_meta = await _fetch_template_meta(db, job_ids)
     jobs = [
-        _serialize_hr_job(r, applicants_count=applicant_counts.get(str(r["id"]), 0))
+        _serialize_hr_job(
+            r,
+            applicants_count=applicant_counts.get(str(r["id"]), 0),
+            template_meta=tpl_meta.get(str(r["id"])),
+        )
         for r in rows
     ]
     return JobListResponse(jobs=jobs, counts=counts)
@@ -249,14 +328,28 @@ async def get_hr_job(
     db: SupabaseClient, job_id: str, hr_user_id: str
 ) -> JobResponse:
     row = await _get_owned_job_row(db, job_id, hr_user_id)
-    counts = await _fetch_applicant_counts(db, [str(row["id"])])
-    return _serialize_hr_job(row, applicants_count=counts.get(str(row["id"]), 0))
+    jid = str(row["id"])
+    counts = await _fetch_applicant_counts(db, [jid])
+    tpl_meta = await _fetch_template_meta(db, [jid])
+    return _serialize_hr_job(
+        row,
+        applicants_count=counts.get(jid, 0),
+        template_meta=tpl_meta.get(jid),
+    )
 
 
 async def create_job(
     db: SupabaseClient, hr_user_id: str, payload: JobCreateRequest
 ) -> JobResponse:
     db_status = _to_db_status(payload.status)
+    # Approved Phase 3 business rule: assessment-required jobs MUST be created
+    # as draft first and have a 30-MCQ template approved before publishing.
+    if db_status == "open" and payload.assessment_required:
+        raise AppError(
+            message="Jobs requiring an assessment must be saved as a draft first. Create and approve the 30-MCQ assessment before publishing.",
+            status_code=status.HTTP_409_CONFLICT,
+            code="ASSESSMENT_NOT_READY",
+        )
     now_iso = datetime.now(timezone.utc).isoformat()
 
     insert_data: Dict[str, Any] = {
@@ -267,6 +360,7 @@ async def create_job(
         "optional_skills": payload.optional_skills,
         "employment_type": payload.employment_type,
         "work_arrangement": payload.work_arrangement,
+        "experience_level": payload.experience_level,
         "location": payload.location,
         "working_hours": payload.working_hours,
         "salary_disclosed": payload.salary_disclosed,
@@ -280,7 +374,7 @@ async def create_job(
         "closed_at": None,
     }
     created = await db.insert_one("jobs", insert_data)
-    return _serialize_hr_job(created, applicants_count=0)
+    return _serialize_hr_job(created, applicants_count=0, template_meta=None)
 
 
 async def update_job(
@@ -334,6 +428,10 @@ async def update_job(
     now_iso = datetime.now(timezone.utc).isoformat()
     if "status" in fields and fields["status"] is not None:
         new_db_status = _to_db_status(fields["status"])
+        if new_db_status == "open":
+            await _ensure_publish_assessment_ready(
+                db, str(existing["id"]), effective_assessment_required
+            )
         fields["status"] = new_db_status
         if new_db_status == "open":
             fields["published_at"] = existing.get("published_at") or now_iso
@@ -349,8 +447,14 @@ async def update_job(
         payload=fields,
     )
     updated = rows[0] if rows else {**existing, **fields}
-    counts = await _fetch_applicant_counts(db, [str(existing["id"])])
-    return _serialize_hr_job(updated, applicants_count=counts.get(str(existing["id"]), 0))
+    jid = str(existing["id"])
+    counts = await _fetch_applicant_counts(db, [jid])
+    tpl_meta = await _fetch_template_meta(db, [jid])
+    return _serialize_hr_job(
+        updated,
+        applicants_count=counts.get(jid, 0),
+        template_meta=tpl_meta.get(jid),
+    )
 
 
 async def publish_job(
@@ -367,6 +471,47 @@ async def close_job(
     return await update_job(
         db, job_id, hr_user_id, JobUpdateRequest(status="closed")
     )
+
+
+async def _fetch_student_applicant_map(
+    db: SupabaseClient, job_ids: List[str], student_user_id: Optional[str]
+) -> Dict[str, Dict[str, Any]]:
+    if not student_user_id or not job_ids:
+        return {}
+    try:
+        app_rows = await db.select_many(
+            "applicants",
+            filters={
+                "student_user_id": f"eq.{student_user_id}",
+                "job_id": f"in.({','.join(job_ids)})",
+            },
+            columns="job_id,status,assessment_id",
+        )
+    except Exception:
+        return {}
+    if not app_rows:
+        return {}
+    aid_list = sorted({str(r["assessment_id"]) for r in app_rows if r.get("assessment_id")})
+    a_status_map: Dict[str, str] = {}
+    if aid_list:
+        try:
+            a_rows = await db.select_many(
+                "assessments",
+                filters={"id": f"in.({','.join(aid_list)})"},
+                columns="id,status",
+            )
+            a_status_map = {str(ar["id"]): str(ar.get("status") or "") for ar in a_rows}
+        except Exception:
+            pass
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in app_rows:
+        aid = str(r["assessment_id"]) if r.get("assessment_id") else None
+        out[str(r["job_id"])] = {
+            "status": r.get("status"),
+            "assessment_id": aid,
+            "assessment_status": a_status_map.get(aid) if aid else None,
+        }
+    return out
 
 
 async def list_published_jobs_for_students(
@@ -396,11 +541,23 @@ async def list_published_jobs_for_students(
             if name:
                 company_map[str(p["user_id"])] = name
 
+    job_ids = [str(r["id"]) for r in rows]
+    tpl_meta = await _fetch_template_meta(db, job_ids)
+    app_map = await _fetch_student_applicant_map(db, job_ids, student_user_id)
+
     jobs = [
         _serialize_student_job(
             r,
             company_name=company_map.get(str(r.get("hr_user_id"))),
             confirmed_skills=confirmed_skills if confirmed_skills else None,
+            assessment_ready=(
+                (not bool(r.get("assessment_required")))
+                or (
+                    str(r["id"]) in tpl_meta
+                    and tpl_meta[str(r["id"])].get("status") in ("approved", "locked")
+                )
+            ),
+            applicant_meta=app_map.get(str(r["id"])),
         )
         for r in rows
     ]
@@ -440,8 +597,17 @@ async def get_published_job_for_student(
         )
         if hr_prof and (hr_prof.get("company_name") or "").strip():
             company_name = hr_prof["company_name"].strip()
+
+    tpl_meta = await _fetch_template_meta(db, [validated_id])
+    app_map = await _fetch_student_applicant_map(db, [validated_id], student_user_id)
+    ready = (not bool(row.get("assessment_required"))) or (
+        validated_id in tpl_meta
+        and tpl_meta[validated_id].get("status") in ("approved", "locked")
+    )
     return _serialize_student_job(
         row,
         company_name=company_name,
         confirmed_skills=confirmed_skills if confirmed_skills else None,
+        assessment_ready=ready,
+        applicant_meta=app_map.get(validated_id),
     )

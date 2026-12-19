@@ -8,6 +8,7 @@ Never expose privileged Supabase keys to the frontend.
 """
 
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -17,6 +18,22 @@ from app.core.config import settings
 from app.core.errors import AppError
 
 logger = logging.getLogger(__name__)
+
+_RPC_CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,64}$")
+
+
+def extract_rpc_error_code(response: httpx.Response) -> Optional[str]:
+    """Safely extract an uppercase domain error token raised by a Postgres RPC."""
+    try:
+        payload = response.json()
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    msg = str(payload.get("message") or "").strip()
+    if _RPC_CODE_RE.match(msg):
+        return msg
+    return None
 
 
 def build_supabase_headers(privileged_key: str) -> Dict[str, str]:
@@ -147,10 +164,12 @@ class SupabaseClient:
             )
 
         if response.status_code >= 400:
+            rpc_code = extract_rpc_error_code(response)
             logger.error(
-                "Supabase RPC %s failed (%s): %s",
+                "Supabase RPC %s failed (%s, rpc_code=%s): %s",
                 fn_name,
                 response.status_code,
+                rpc_code,
                 response.text[:500],
             )
             raise AppError(
@@ -162,6 +181,7 @@ class SupabaseClient:
                     if settings.DEBUG
                     else {}
                 ),
+                rpc_code=rpc_code,
             )
 
         if not response.text:

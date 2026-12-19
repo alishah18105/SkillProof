@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   AlertCircle,
   Briefcase,
@@ -8,6 +9,7 @@ import {
   DollarSign,
   Globe,
   Loader2,
+  Lock,
   MapPin,
   Pencil,
   Plus,
@@ -270,13 +272,26 @@ export function HRJobsPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <CardTitle className="text-lg">{job.title}</CardTitle>
                       <Badge variant={badge.variant}>{badge.label}</Badge>
+                      {job.experience_level && (
+                        <Badge variant="outline">{job.experience_level}</Badge>
+                      )}
                       {job.assessment_required && (
-                        <Badge variant="outline" className="gap-1">
-                          <ClipboardCheck className="h-3 w-3 text-hr" />
-                          Assessment
-                          {job.assessment_duration_mins
-                            ? ` · ${job.assessment_duration_mins} min`
-                            : ""}
+                        <Badge
+                          variant={job.assessment_ready ? "hr" : "secondary"}
+                          className="gap-1"
+                        >
+                          {job.assessment_template_status === "locked" ? (
+                            <Lock className="h-3 w-3" />
+                          ) : (
+                            <ClipboardCheck className="h-3 w-3" />
+                          )}
+                          {job.assessment_template_status === "locked"
+                            ? "Assessment Locked (30/30)"
+                            : job.assessment_template_status === "approved"
+                              ? "Assessment Approved (30/30)"
+                              : job.assessment_template_status === "draft"
+                                ? `Assessment Draft (${job.assessment_question_count}/30)`
+                                : "Assessment Setup Required"}
                         </Badge>
                       )}
                     </div>
@@ -357,6 +372,19 @@ export function HRJobsPage() {
                     </span>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      {job.assessment_required && (
+                        <Button asChild variant="outline" size="sm">
+                          <Link to={`/hr/jobs/${job.id}/assessment`}>
+                            <ClipboardCheck className="h-3.5 w-3.5 text-hr" />
+                            {job.assessment_template_status === "locked"
+                              ? "View Assessment"
+                              : job.assessment_ready
+                                ? "Review Assessment"
+                                : "Manage Assessment"}
+                          </Link>
+                        </Button>
+                      )}
+
                       <Button
                         type="button"
                         variant="outline"
@@ -374,7 +402,12 @@ export function HRJobsPage() {
                           variant="hr"
                           size="sm"
                           onClick={() => void handlePublish(job)}
-                          disabled={isBusy}
+                          disabled={isBusy || !job.assessment_ready}
+                          title={
+                            !job.assessment_ready
+                              ? "Approve the 30-MCQ assessment before publishing"
+                              : undefined
+                          }
                         >
                           {isBusy ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />

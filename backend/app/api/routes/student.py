@@ -11,6 +11,16 @@ from app.core.errors import AppError
 from app.db.supabase import SupabaseClient, get_supabase_client
 from app.schemas.auth import UserProfile
 from app.schemas.job import StudentJobListResponse, StudentJobResponse
+from app.schemas.job_assessment import (
+    ApplyForJobRequest,
+    ApplyForJobResponse,
+    IntegrityEventRequest,
+    JobAssessmentInstructionsResponse,
+    JobAssessmentProgressRequest,
+    JobAssessmentSessionResponse,
+    JobAssessmentStudentResultResponse,
+    JobAssessmentSubmitRequest,
+)
 from app.schemas.skills import (
     ConfirmSkillsRequest,
     CVAnalyzeResponse,
@@ -23,6 +33,16 @@ from app.schemas.student import (
     StudentCVUploadResponse,
 )
 from app.services.assessment_service import list_self_assessments
+from app.services.job_assessment_service import (
+    apply_student_to_job,
+    get_student_job_assessment_instructions,
+    get_student_job_assessment_result,
+    get_student_job_assessment_session,
+    record_integrity_event,
+    save_student_job_assessment_progress,
+    start_student_job_assessment,
+    submit_student_job_assessment,
+)
 from app.services.job_service import (
     get_published_job_for_student,
     list_published_jobs_for_students,
@@ -356,3 +376,120 @@ async def get_student_published_job(
     return await get_published_job_for_student(
         db, job_id, student_user_id=current_user.id
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Student Job Applications & Job-Based Assessment Flow
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/jobs/{job_id}/apply",
+    response_model=ApplyForJobResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def apply_for_job_endpoint(
+    job_id: str,
+    payload: ApplyForJobRequest = ApplyForJobRequest(),
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> ApplyForJobResponse:
+    """Create the applicant record immediately (does not consume the 1-attempt assessment)."""
+    return await apply_student_to_job(
+        db,
+        job_id,
+        current_user.id,
+        use_saved_cv=payload.use_saved_cv,
+    )
+
+
+@router.get(
+    "/jobs/{job_id}/assessment/instructions",
+    response_model=JobAssessmentInstructionsResponse,
+)
+async def get_job_assessment_instructions_endpoint(
+    job_id: str,
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> JobAssessmentInstructionsResponse:
+    """Return assessment instructions, rules, and applicant eligibility before starting."""
+    return await get_student_job_assessment_instructions(db, job_id, current_user.id)
+
+
+@router.post(
+    "/jobs/{job_id}/assessment/start",
+    response_model=JobAssessmentSessionResponse,
+)
+async def start_job_assessment_endpoint(
+    job_id: str,
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> JobAssessmentSessionResponse:
+    """Start (or resume if in-progress) the student's single 15-min, 30-MCQ job assessment."""
+    return await start_student_job_assessment(db, job_id, current_user.id)
+
+
+@router.get(
+    "/job-assessments/{assessment_id}",
+    response_model=JobAssessmentSessionResponse,
+)
+async def get_job_assessment_session_endpoint(
+    assessment_id: str,
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> JobAssessmentSessionResponse:
+    """Resume an active job assessment attempt (never exposes answer keys)."""
+    return await get_student_job_assessment_session(db, assessment_id, current_user.id)
+
+
+@router.patch("/job-assessments/{assessment_id}/progress")
+async def save_job_assessment_progress_endpoint(
+    assessment_id: str,
+    payload: JobAssessmentProgressRequest,
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> dict:
+    """Autosave in-progress answers with strict server-side timer enforcement."""
+    return await save_student_job_assessment_progress(
+        db, assessment_id, current_user.id, payload.answers
+    )
+
+
+@router.post(
+    "/job-assessments/{assessment_id}/submit",
+    response_model=JobAssessmentStudentResultResponse,
+)
+async def submit_job_assessment_endpoint(
+    assessment_id: str,
+    payload: JobAssessmentSubmitRequest,
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> JobAssessmentStudentResultResponse:
+    """Submit a job assessment attempt and return non-leaking score summary."""
+    return await submit_student_job_assessment(
+        db, assessment_id, current_user.id, payload.answers
+    )
+
+
+@router.get(
+    "/job-assessments/{assessment_id}/result",
+    response_model=JobAssessmentStudentResultResponse,
+)
+async def get_job_assessment_result_endpoint(
+    assessment_id: str,
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> JobAssessmentStudentResultResponse:
+    """Return marks/30, %, band, and completion message ONLY (no answer keys ever)."""
+    return await get_student_job_assessment_result(db, assessment_id, current_user.id)
+
+
+@router.post("/job-assessments/{assessment_id}/integrity-events")
+async def record_integrity_event_endpoint(
+    assessment_id: str,
+    payload: IntegrityEventRequest,
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> dict:
+    """Log an advisory browser focus/fullscreen event without affecting scores."""
+    return await record_integrity_event(db, assessment_id, current_user.id, payload)

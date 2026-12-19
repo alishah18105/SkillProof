@@ -403,10 +403,28 @@ export function StudentJobsPage() {
                   )}
 
                   <div className="flex items-center justify-between border-t pt-2.5 text-xs">
-                    <span className="text-muted-foreground">
-                      {job.published_at
-                        ? `Posted ${new Date(job.published_at).toLocaleDateString()}`
-                        : "Open"}
+                    <span className="flex flex-wrap items-center gap-2 text-muted-foreground">
+                      <span>
+                        {job.published_at
+                          ? `Posted ${new Date(job.published_at).toLocaleDateString()}`
+                          : "Open"}
+                      </span>
+                      {job.has_applied && (
+                        <Badge variant="hr" className="text-[10px]">
+                          {job.assessment_required &&
+                          job.assessment_status !== "evaluated" &&
+                          job.assessment_status !== "submitted"
+                            ? job.assessment_status === "in_progress"
+                              ? "Assessment In Progress"
+                              : "Assessment Pending"
+                            : "Applied"}
+                        </Badge>
+                      )}
+                      {!job.has_applied && job.assessment_required && !job.assessment_ready && (
+                        <Badge variant="secondary" className="text-[10px]">
+                          Assessment Preparing
+                        </Badge>
+                      )}
                     </span>
                     <span className="font-medium text-student">View details →</span>
                   </div>
@@ -422,6 +440,7 @@ export function StudentJobsPage() {
         initialJob={selectedJob}
         onClose={() => setSelectedJob(null)}
         onUnavailable={() => void loadJobs()}
+        onApplied={() => void loadJobs()}
       />
     </PortalShell>
   );

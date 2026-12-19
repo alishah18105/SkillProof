@@ -2,6 +2,8 @@ import type { JobSkillMatch } from "@/types/skills";
 
 export type EmploymentType = "Full-time" | "Part-time" | "Internship";
 export type WorkArrangement = "Remote" | "On-site" | "Hybrid";
+export type ExperienceLevel = "Entry / Intern" | "Junior" | "Mid-Level" | "Senior";
+export type TemplateStatus = "none" | "draft" | "approved" | "locked";
 export type JobCreateStatus = "draft" | "published";
 export type JobStatus = "draft" | "published" | "closed" | "archived";
 
@@ -14,12 +16,16 @@ export interface Job {
   optional_skills: string[];
   employment_type: EmploymentType | null;
   work_arrangement: WorkArrangement | null;
+  experience_level: ExperienceLevel | null;
   location: string | null;
   working_hours: string | null;
   salary_disclosed: boolean;
   salary_details: string | null;
   assessment_required: boolean;
   assessment_duration_mins: number | null;
+  assessment_template_status: TemplateStatus;
+  assessment_question_count: number;
+  assessment_ready: boolean;
   status: JobStatus;
   applicants_count: number;
   published_at: string | null;
@@ -47,6 +53,7 @@ export interface JobPayload {
   optional_skills: string[];
   employment_type: EmploymentType;
   work_arrangement: WorkArrangement;
+  experience_level?: ExperienceLevel | null;
   location?: string | null;
   working_hours?: string | null;
   salary_disclosed: boolean;
@@ -85,12 +92,18 @@ export interface StudentJob {
   optional_skills: string[];
   employment_type: EmploymentType | null;
   work_arrangement: WorkArrangement | null;
+  experience_level?: ExperienceLevel | null;
   location: string | null;
   working_hours: string | null;
   salary_disclosed: boolean;
   salary_details: string | null;
   assessment_required: boolean;
   assessment_duration_mins: number | null;
+  assessment_ready: boolean;
+  has_applied: boolean;
+  applicant_status: string | null;
+  assessment_id: string | null;
+  assessment_status: string | null;
   published_at: string | null;
   match?: JobSkillMatch | null;
 }

@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   AlertCircle,
+  ArrowRight,
   Briefcase,
   Building2,
   Calendar,
+  CheckCircle2,
   ClipboardCheck,
   Clock,
   DollarSign,
@@ -12,10 +15,12 @@ import {
   MapPin,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
+import { applyForStudentJob } from "@/services/jobAssessmentService";
 import { getStudentPublishedJob } from "@/services/jobService";
 import type { StudentJob } from "@/types/job";
 
@@ -24,6 +29,7 @@ interface StudentJobDetailModalProps {
   initialJob: StudentJob | null;
   onClose: () => void;
   onUnavailable?: () => void;
+  onApplied?: () => void;
 }
 
 export function StudentJobDetailModal({
@@ -31,9 +37,12 @@ export function StudentJobDetailModal({
   initialJob,
   onClose,
   onUnavailable,
+  onApplied,
 }: StudentJobDetailModalProps) {
+  const navigate = useNavigate();
   const [job, setJob] = useState<StudentJob | null>(initialJob);
   const [loading, setLoading] = useState(Boolean(jobId));
+  const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -273,16 +282,16 @@ export function StudentJobDetailModal({
                 <div>
                   <p className="text-sm font-medium text-foreground">
                     {job.assessment_required
-                      ? `Skill assessment required${
-                          job.assessment_duration_mins
-                            ? ` (${job.assessment_duration_mins} minutes)`
-                            : ""
-                        }`
+                      ? job.assessment_ready
+                        ? "Skill assessment required (30 MCQs · 15 minutes · 1 attempt)"
+                        : "Assessment being prepared"
                       : "No skill assessment required"}
                   </p>
                   <p className="mt-0.5 text-xs text-muted-foreground">
                     {job.assessment_required
-                      ? "Applicants for this role complete a timed skill verification assessment."
+                      ? job.assessment_ready
+                        ? "Apply now to reserve your application. You will review instructions before starting the 15-minute timer."
+                        : "Applications will open once the hiring team approves the required 30-MCQ assessment."
                       : "This role does not require a timed assessment to apply."}
                   </p>
                 </div>
@@ -339,11 +348,106 @@ export function StudentJobDetailModal({
         {/* Footer */}
         <div className="flex flex-col-reverse gap-2 border-t bg-muted/20 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs text-muted-foreground">
-            {loading && job ? "Refreshing availability…" : "Keep your CV updated in Profile & CV."}
+            {job?.has_applied
+              ? `Application status: ${String(job.applicant_status || "applied").replace(/_/g, " ")}`
+              : loading && job
+                ? "Refreshing availability…"
+                : "Your saved CV from Profile & CV will be attached automatically."}
           </p>
-          <Button type="button" variant="outline" onClick={onClose}>
-            Close
-          </Button>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button type="button" variant="outline" onClick={onClose}>
+              Close
+            </Button>
+
+            {job && !job.has_applied && (
+              <Button
+                type="button"
+                variant="student"
+                disabled={applying || (job.assessment_required && !job.assessment_ready)}
+                title={
+                  job.assessment_required && !job.assessment_ready
+                    ? "Applications are paused until the assessment is approved"
+                    : undefined
+                }
+                onClick={async () => {
+                  setApplying(true);
+                  try {
+                    const res = await applyForStudentJob(job.id, true);
+                    toast.success(res.message);
+                    onApplied?.();
+                    if (res.assessment_required) {
+                      onClose();
+                      navigate(`/student/jobs/${job.id}/assessment`);
+                    } else {
+                      const refreshed = await getStudentPublishedJob(job.id);
+                      setJob(refreshed);
+                    }
+                  } catch (err) {
+                    toast.error(
+                      err instanceof Error ? err.message : "Could not submit application."
+                    );
+                  } finally {
+                    setApplying(false);
+                  }
+                }}
+              >
+                {applying ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <ArrowRight className="h-4 w-4" />
+                )}
+                {job.assessment_required && !job.assessment_ready
+                  ? "Applications Paused"
+                  : "Apply Now"}
+              </Button>
+            )}
+
+            {job?.has_applied && job.assessment_required && (
+              <>
+                {job.assessment_status === "evaluated" ||
+                job.assessment_status === "submitted" ? (
+                  <Button
+                    type="button"
+                    variant="student"
+                    onClick={() => {
+                      if (job.assessment_id) {
+                        onClose();
+                        navigate(`/student/job-assessments/${job.assessment_id}/result`);
+                      }
+                    }}
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    View Result
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="student"
+                    onClick={() => {
+                      onClose();
+                      if (job.assessment_status === "in_progress" && job.assessment_id) {
+                        navigate(`/student/job-assessments/${job.assessment_id}/take`);
+                      } else {
+                        navigate(`/student/jobs/${job.id}/assessment`);
+                      }
+                    }}
+                  >
+                    <ClipboardCheck className="h-4 w-4" />
+                    {job.assessment_status === "in_progress"
+                      ? "Resume Assessment"
+                      : "Start Assessment"}
+                  </Button>
+                )}
+              </>
+            )}
+
+            {job?.has_applied && !job.assessment_required && (
+              <Badge variant="hr" className="gap-1 px-3 py-1.5">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Applied
+              </Badge>
+            )}
+          </div>
         </div>
       </div>
     </div>

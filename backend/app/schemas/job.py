@@ -9,8 +9,10 @@ from app.schemas.skills import JobSkillMatch
 
 EmploymentType = Literal["Full-time", "Part-time", "Internship"]
 WorkArrangement = Literal["Remote", "On-site", "Hybrid"]
+ExperienceLevel = Literal["Entry / Intern", "Junior", "Mid-Level", "Senior"]
 JobCreateStatus = Literal["draft", "published"]
 JobStatus = Literal["draft", "published", "closed", "archived"]
+TemplateStatus = Literal["none", "draft", "approved", "locked"]
 
 
 def _normalize_skills(skills: List[str]) -> List[str]:
@@ -38,6 +40,7 @@ class JobCreateRequest(BaseModel):
     optional_skills: List[str] = Field(default_factory=list, max_length=30)
     employment_type: EmploymentType
     work_arrangement: WorkArrangement
+    experience_level: Optional[ExperienceLevel] = None
     location: Optional[str] = Field(default=None, max_length=160)
     working_hours: Optional[str] = Field(default=None, max_length=160)
     salary_disclosed: bool = False
@@ -91,6 +94,7 @@ class JobUpdateRequest(BaseModel):
     optional_skills: Optional[List[str]] = Field(default=None, max_length=30)
     employment_type: Optional[EmploymentType] = None
     work_arrangement: Optional[WorkArrangement] = None
+    experience_level: Optional[ExperienceLevel] = None
     location: Optional[str] = Field(default=None, max_length=160)
     working_hours: Optional[str] = Field(default=None, max_length=160)
     salary_disclosed: Optional[bool] = None
@@ -133,12 +137,16 @@ class JobResponse(BaseModel):
     optional_skills: List[str] = Field(default_factory=list)
     employment_type: Optional[str] = None
     work_arrangement: Optional[str] = None
+    experience_level: Optional[ExperienceLevel] = None
     location: Optional[str] = None
     working_hours: Optional[str] = None
     salary_disclosed: bool = False
     salary_details: Optional[str] = None
     assessment_required: bool = False
     assessment_duration_mins: Optional[int] = None
+    assessment_template_status: TemplateStatus = "none"
+    assessment_question_count: int = 0
+    assessment_ready: bool = True
     status: JobStatus
     applicants_count: int = 0
     published_at: Optional[datetime] = None
@@ -163,12 +171,18 @@ class StudentJobResponse(BaseModel):
     optional_skills: List[str] = Field(default_factory=list)
     employment_type: Optional[str] = None
     work_arrangement: Optional[str] = None
+    experience_level: Optional[ExperienceLevel] = None
     location: Optional[str] = None
     working_hours: Optional[str] = None
     salary_disclosed: bool = False
     salary_details: Optional[str] = None
     assessment_required: bool = False
     assessment_duration_mins: Optional[int] = None
+    assessment_ready: bool = True
+    has_applied: bool = False
+    applicant_status: Optional[str] = None
+    assessment_id: Optional[str] = None
+    assessment_status: Optional[str] = None
     published_at: Optional[datetime] = None
     match: Optional[JobSkillMatch] = None
 

@@ -240,11 +240,32 @@ class JobManagementTests(unittest.TestCase):
         draft_id = self.client.post(
             "/api/v1/hr/jobs", json=_valid_job_payload(title="Secret Draft", status="draft")
         ).json()["id"]
+        # Under approved Phase 3 rules, jobs with assessment_required=True must
+        # approve a 30-MCQ template before publishing; publish non-assessment jobs directly.
+        r_blocked = self.client.post(
+            "/api/v1/hr/jobs",
+            json=_valid_job_payload(title="Blocked Role", status="published", assessment_required=True),
+        )
+        self.assertEqual(r_blocked.status_code, 409)
+        self.assertEqual(r_blocked.json()["error"]["code"], "ASSESSMENT_NOT_READY")
+
         pub_id = self.client.post(
-            "/api/v1/hr/jobs", json=_valid_job_payload(title="Public Role", status="published")
+            "/api/v1/hr/jobs",
+            json=_valid_job_payload(
+                title="Public Role",
+                status="published",
+                assessment_required=False,
+                assessment_duration_mins=None,
+            ),
         ).json()["id"]
         closed_id = self.client.post(
-            "/api/v1/hr/jobs", json=_valid_job_payload(title="Old Role", status="published")
+            "/api/v1/hr/jobs",
+            json=_valid_job_payload(
+                title="Old Role",
+                status="published",
+                assessment_required=False,
+                assessment_duration_mins=None,
+            ),
         ).json()["id"]
         self.client.post(f"/api/v1/hr/jobs/{closed_id}/close")
 
