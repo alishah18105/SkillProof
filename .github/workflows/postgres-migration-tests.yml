@@ -1,0 +1,59 @@
+name: PostgreSQL 18 Migration & RPC Tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, feat/hr-job-assessments]
+    paths:
+      - "supabase/**"
+      - "backend/scripts/test_phase3_postgres.py"
+      - ".github/workflows/postgres-migration-tests.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "supabase/**"
+      - "backend/scripts/test_phase3_postgres.py"
+      - ".github/workflows/postgres-migration-tests.yml"
+
+jobs:
+  postgres-integration:
+    name: Phase 3 SQL & RPC Tests (PostgreSQL 18)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable_ci_password
+          POSTGRES_DB: skillproof_test
+          POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=icu --icu-locale=en-US"
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d skillproof_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PostgreSQL client (psql)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
+      - name: Run real PostgreSQL 18 migration & concurrency integration tests
+        env:
+          PGHOST: "127.0.0.1"
+          PGPORT: "5432"
+          PGUSER: "postgres"
+          PGPASSWORD: "disposable_ci_password"
+          PGDATABASE: "skillproof_test"
+          PGCLIENTENCODING: "UTF8"
+        run: python backend/scripts/test_phase3_postgres.py
