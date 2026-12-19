@@ -67,10 +67,34 @@ def _to_db_status(api_status: str) -> str:
     return mapped
 
 
+def _compute_delete_eligibility(
+    applicants_count: int,
+    assessments_count: int,
+    tpl_status: str,
+) -> tuple[bool, Optional[str]]:
+    if tpl_status == "locked":
+        return (
+            False,
+            "This job has a locked assessment template because candidates have started the assessment. Archive it instead to preserve audit history.",
+        )
+    if assessments_count > 0:
+        return (
+            False,
+            "This job has candidate assessment attempts on record. Archive it instead to preserve scores and evaluation history.",
+        )
+    if applicants_count > 0:
+        return (
+            False,
+            "This job has applicant records. Archive it instead to preserve recruitment history.",
+        )
+    return True, None
+
+
 def _serialize_hr_job(
     row: Dict[str, Any],
     applicants_count: int = 0,
     template_meta: Optional[Dict[str, Any]] = None,
+    assessments_count: int = 0,
 ) -> JobResponse:
     db_status = str(row.get("status") or "draft")
     salary_disclosed = bool(row.get("salary_disclosed"))
@@ -78,6 +102,11 @@ def _serialize_hr_job(
     tpl_status = str(template_meta["status"]) if template_meta and template_meta.get("status") else "none"
     q_count = int(template_meta.get("q_count") or 0) if template_meta else 0
     assessment_ready = (not assessment_required) or (tpl_status in ("approved", "locked"))
+    can_delete, delete_blocked_reason = _compute_delete_eligibility(
+        applicants_count=applicants_count,
+        assessments_count=assessments_count,
+        tpl_status=tpl_status,
+    )
     return JobResponse(
         id=str(row["id"]),
         hr_user_id=str(row["hr_user_id"]),
@@ -99,6 +128,9 @@ def _serialize_hr_job(
         assessment_ready=assessment_ready,
         status=_DB_TO_API_STATUS.get(db_status, "draft"),  # type: ignore[arg-type]
         applicants_count=applicants_count,
+        assessments_count=assessments_count,
+        can_delete=can_delete,
+        delete_blocked_reason=delete_blocked_reason,
         published_at=row.get("published_at"),
         closed_at=row.get("closed_at"),
         created_at=row.get("created_at"),
@@ -156,6 +188,26 @@ def _serialize_student_job(
         published_at=row.get("published_at") or row.get("created_at"),
         match=match,
     )
+
+
+async def _fetch_assessment_attempt_counts(
+    db: SupabaseClient, job_ids: List[str]
+) -> Dict[str, int]:
+    if not job_ids:
+        return {}
+    try:
+        rows = await db.select_many(
+            "assessments",
+            filters={
+                "job_id": f"in.({','.join(job_ids)})",
+                "assessment_type": "eq.job_assigned",
+            },
+            columns="job_id",
+        )
+    except Exception:
+        return {}
+    counter = Counter(str(r["job_id"]) for r in rows if r.get("job_id"))
+    return dict(counter)
 
 
 async def _fetch_template_meta(
@@ -302,6 +354,7 @@ async def list_hr_jobs(
         "published": sum(1 for r in all_rows if r.get("status") == "open"),
         "draft": sum(1 for r in all_rows if r.get("status") == "draft"),
         "closed": sum(1 for r in all_rows if r.get("status") == "closed"),
+        "archived": sum(1 for r in all_rows if r.get("status") == "archived"),
     }
 
     if status_filter and status_filter.strip().lower() != "all":
@@ -312,12 +365,14 @@ async def list_hr_jobs(
 
     job_ids = [str(r["id"]) for r in rows]
     applicant_counts = await _fetch_applicant_counts(db, job_ids)
+    assessment_counts = await _fetch_assessment_attempt_counts(db, job_ids)
     tpl_meta = await _fetch_template_meta(db, job_ids)
     jobs = [
         _serialize_hr_job(
             r,
             applicants_count=applicant_counts.get(str(r["id"]), 0),
             template_meta=tpl_meta.get(str(r["id"])),
+            assessments_count=assessment_counts.get(str(r["id"]), 0),
         )
         for r in rows
     ]
@@ -330,11 +385,13 @@ async def get_hr_job(
     row = await _get_owned_job_row(db, job_id, hr_user_id)
     jid = str(row["id"])
     counts = await _fetch_applicant_counts(db, [jid])
+    assessment_counts = await _fetch_assessment_attempt_counts(db, [jid])
     tpl_meta = await _fetch_template_meta(db, [jid])
     return _serialize_hr_job(
         row,
         applicants_count=counts.get(jid, 0),
         template_meta=tpl_meta.get(jid),
+        assessments_count=assessment_counts.get(jid, 0),
     )
 
 
@@ -471,6 +528,190 @@ async def close_job(
     return await update_job(
         db, job_id, hr_user_id, JobUpdateRequest(status="closed")
     )
+
+
+async def reopen_job(
+    db: SupabaseClient, job_id: str, hr_user_id: str
+) -> JobResponse:
+    """Reopen a closed or archived job without modifying existing applicants or assessments."""
+    existing = await _get_owned_job_row(db, job_id, hr_user_id)
+    current_status = str(existing.get("status") or "")
+    if current_status not in ("closed", "archived"):
+        raise AppError(
+            message="Only closed or archived jobs can be reopened.",
+            status_code=status.HTTP_409_CONFLICT,
+            code="JOB_NOT_CLOSED",
+        )
+    effective_assessment_required = bool(existing.get("assessment_required"))
+    await _ensure_publish_assessment_ready(
+        db, str(existing["id"]), effective_assessment_required
+    )
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = {
+        "status": "open",
+        # Preserve original published_at and all applicant/assessment history.
+        "published_at": existing.get("published_at") or now_iso,
+        "closed_at": None,
+    }
+    rows = await db.update(
+        "jobs",
+        filters={"id": f"eq.{existing['id']}", "hr_user_id": f"eq.{hr_user_id}"},
+        payload=payload,
+    )
+    updated = rows[0] if rows else {**existing, **payload}
+    jid = str(existing["id"])
+    counts = await _fetch_applicant_counts(db, [jid])
+    assessment_counts = await _fetch_assessment_attempt_counts(db, [jid])
+    tpl_meta = await _fetch_template_meta(db, [jid])
+    return _serialize_hr_job(
+        updated,
+        applicants_count=counts.get(jid, 0),
+        template_meta=tpl_meta.get(jid),
+        assessments_count=assessment_counts.get(jid, 0),
+    )
+
+
+async def archive_job(
+    db: SupabaseClient, job_id: str, hr_user_id: str
+) -> JobResponse:
+    """Archive a job safely while preserving all applicant and assessment records."""
+    existing = await _get_owned_job_row(db, job_id, hr_user_id)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = {
+        "status": "archived",
+        "closed_at": existing.get("closed_at") or now_iso,
+    }
+    rows = await db.update(
+        "jobs",
+        filters={"id": f"eq.{existing['id']}", "hr_user_id": f"eq.{hr_user_id}"},
+        payload=payload,
+    )
+    updated = rows[0] if rows else {**existing, **payload}
+    jid = str(existing["id"])
+    counts = await _fetch_applicant_counts(db, [jid])
+    assessment_counts = await _fetch_assessment_attempt_counts(db, [jid])
+    tpl_meta = await _fetch_template_meta(db, [jid])
+    return _serialize_hr_job(
+        updated,
+        applicants_count=counts.get(jid, 0),
+        template_meta=tpl_meta.get(jid),
+        assessments_count=assessment_counts.get(jid, 0),
+    )
+
+
+async def delete_job(
+    db: SupabaseClient, job_id: str, hr_user_id: str
+) -> Dict[str, Any]:
+    """Permanently delete a job ONLY when it has no applicants, attempts, or locked template.
+
+    Never bypasses database deletion-protection triggers. If a job has an unused
+    approved template (zero applicants and zero attempts), it safely demotes the
+    template to draft so the cascade trigger succeeds; if deletion fails due to a
+    concurrent race, it best-effort restores the template and returns HTTP 409.
+    """
+    existing = await _get_owned_job_row(db, job_id, hr_user_id)
+    jid = str(existing["id"])
+
+    applicant_counts = await _fetch_applicant_counts(db, [jid])
+    assessment_counts = await _fetch_assessment_attempt_counts(db, [jid])
+    tpl_meta = await _fetch_template_meta(db, [jid])
+    tpl = tpl_meta.get(jid)
+    tpl_status = str(tpl.get("status")) if tpl and tpl.get("status") else "none"
+
+    can_delete, reason = _compute_delete_eligibility(
+        applicants_count=applicant_counts.get(jid, 0),
+        assessments_count=assessment_counts.get(jid, 0),
+        tpl_status=tpl_status,
+    )
+    if not can_delete:
+        code = (
+            "JOB_HAS_LOCKED_ASSESSMENT"
+            if tpl_status == "locked"
+            else "JOB_HAS_ASSESSMENT_ATTEMPTS"
+            if assessment_counts.get(jid, 0) > 0
+            else "JOB_HAS_APPLICANTS"
+        )
+        raise AppError(
+            message=reason or "This job cannot be deleted safely. Archive it instead.",
+            status_code=status.HTTP_409_CONFLICT,
+            code=code,
+            details={"can_archive": True},
+        )
+
+    demoted_tpl_snapshot: Optional[Dict[str, Any]] = None
+    if tpl and tpl_status == "approved":
+        tpl_row = await db.select_one(
+            "job_assessment_templates",
+            filters={"id": f"eq.{tpl['id']}", "hr_user_id": f"eq.{hr_user_id}"},
+            columns="id,status,approved_at,approved_by",
+        )
+        if tpl_row and tpl_row.get("status") == "approved":
+            demoted_tpl_snapshot = tpl_row
+            await db.update(
+                "job_assessment_templates",
+                filters={
+                    "id": f"eq.{tpl['id']}",
+                    "hr_user_id": f"eq.{hr_user_id}",
+                    "status": "eq.approved",
+                },
+                payload={"status": "draft", "approved_at": None, "approved_by": None},
+            )
+
+    try:
+        await db.delete(
+            "jobs",
+            filters={"id": f"eq.{jid}", "hr_user_id": f"eq.{hr_user_id}"},
+        )
+    except AppError as exc:
+        # Best-effort restore of unused approved template if delete was blocked concurrently
+        if demoted_tpl_snapshot is not None:
+            try:
+                await db.update(
+                    "job_assessment_templates",
+                    filters={
+                        "id": f"eq.{demoted_tpl_snapshot['id']}",
+                        "hr_user_id": f"eq.{hr_user_id}",
+                        "status": "eq.draft",
+                    },
+                    payload={
+                        "status": "approved",
+                        "approved_at": demoted_tpl_snapshot.get("approved_at"),
+                        "approved_by": demoted_tpl_snapshot.get("approved_by"),
+                    },
+                )
+            except Exception:
+                pass
+
+        rpc_code = getattr(exc, "rpc_code", None)
+        trigger_messages = {
+            "JOB_HAS_LOCKED_ASSESSMENT": (
+                "JOB_HAS_LOCKED_ASSESSMENT",
+                "This job has a locked assessment template because candidates have started the assessment. Archive it instead.",
+            ),
+            "JOB_HAS_ASSESSMENT_ATTEMPTS": (
+                "JOB_HAS_ASSESSMENT_ATTEMPTS",
+                "This job has candidate assessment attempts on record. Archive it instead.",
+            ),
+            "TEMPLATE_LOCKED_CANNOT_DELETE": (
+                "JOB_HAS_LOCKED_ASSESSMENT",
+                "This job's assessment template is locked and cannot be deleted. Archive the job instead.",
+            ),
+            "TEMPLATE_APPROVED_REQUIRES_DRAFT": (
+                "TEMPLATE_APPROVED_REQUIRES_DRAFT",
+                "This job's approved assessment template prevented deletion. Archive the job or move the template to draft first.",
+            ),
+        }
+        if rpc_code in trigger_messages:
+            err_code, err_msg = trigger_messages[rpc_code]
+            raise AppError(
+                message=err_msg,
+                status_code=status.HTTP_409_CONFLICT,
+                code=err_code,
+                details={"can_archive": True},
+            ) from exc
+        raise
+
+    return {"deleted": True, "job_id": jid, "message": "Job posting deleted permanently."}
 
 
 async def _fetch_student_applicant_map(

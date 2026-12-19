@@ -193,7 +193,10 @@ class JobManagementTests(unittest.TestCase):
         )
         r_list = self.client.get("/api/v1/hr/jobs?status=published")
         self.assertEqual(r_list.status_code, 200)
-        self.assertEqual(r_list.json()["counts"], {"all": 1, "published": 1, "draft": 0, "closed": 0})
+        self.assertEqual(
+            r_list.json()["counts"],
+            {"all": 1, "published": 1, "draft": 0, "closed": 0, "archived": 0},
+        )
         self.assertEqual(r_list.json()["jobs"][0]["applicants_count"], 2)
 
         # Dashboard summary reflects real counts

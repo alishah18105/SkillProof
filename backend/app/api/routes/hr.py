@@ -36,12 +36,15 @@ from app.services.job_assessment_service import (
     update_hr_applicant_status,
 )
 from app.services.job_service import (
+    archive_job,
     close_job,
     create_job,
+    delete_job,
     get_hr_dashboard_stats,
     get_hr_job,
     list_hr_jobs,
     publish_job,
+    reopen_job,
     update_job,
 )
 from app.services.storage_service import SupabaseStorageService, get_storage_service
@@ -125,6 +128,36 @@ async def close_job_endpoint(
 ) -> JobResponse:
     """Close an active job posting so it no longer appears as an open opportunity."""
     return await close_job(db, job_id, current_user.id)
+
+
+@router.post("/jobs/{job_id}/reopen", response_model=JobResponse)
+async def reopen_job_endpoint(
+    job_id: str,
+    current_user: UserProfile = Depends(require_hr),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> JobResponse:
+    """Reopen a closed or archived job while preserving all applicants and assessments."""
+    return await reopen_job(db, job_id, current_user.id)
+
+
+@router.post("/jobs/{job_id}/archive", response_model=JobResponse)
+async def archive_job_endpoint(
+    job_id: str,
+    current_user: UserProfile = Depends(require_hr),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> JobResponse:
+    """Safely archive a job while preserving all applicant and assessment history."""
+    return await archive_job(db, job_id, current_user.id)
+
+
+@router.delete("/jobs/{job_id}")
+async def delete_job_endpoint(
+    job_id: str,
+    current_user: UserProfile = Depends(require_hr),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> dict:
+    """Permanently delete a job only when it has no applicants, attempts, or locked template."""
+    return await delete_job(db, job_id, current_user.id)
 
 
 # ---------------------------------------------------------------------------

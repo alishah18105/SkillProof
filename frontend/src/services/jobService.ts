@@ -40,6 +40,20 @@ export async function closeHRJob(jobId: string): Promise<Job> {
   return apiClient.post<Job>(`/hr/jobs/${encodeURIComponent(jobId)}/close`);
 }
 
+export async function reopenHRJob(jobId: string): Promise<Job> {
+  return apiClient.post<Job>(`/hr/jobs/${encodeURIComponent(jobId)}/reopen`);
+}
+
+export async function archiveHRJob(jobId: string): Promise<Job> {
+  return apiClient.post<Job>(`/hr/jobs/${encodeURIComponent(jobId)}/archive`);
+}
+
+export async function deleteHRJob(
+  jobId: string
+): Promise<{ deleted: boolean; job_id: string; message: string }> {
+  return apiClient.delete(`/hr/jobs/${encodeURIComponent(jobId)}`);
+}
+
 export async function listStudentPublishedJobs(): Promise<StudentJobListResponse> {
   return apiClient.get<StudentJobListResponse>("/student/jobs");
 }
