@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowRight,
   Award,
+  Briefcase,
   CheckCircle2,
   Circle,
   ClipboardCheck,
@@ -64,42 +65,53 @@ export function StudentDashboardPage() {
         ? "CV Uploaded"
         : "CV Not Uploaded";
 
+  const extractionStatus = summary?.cv_extraction?.status;
   const cvStatusHint = loading
     ? "Loading your saved CV"
     : error
       ? "Could not verify status"
-      : cvUploaded
-        ? summary?.cv.filename || "Saved in your profile"
-        : "Upload in Profile & CV";
+      : !cvUploaded
+        ? "Upload in Profile & CV"
+        : extractionStatus === "succeeded"
+          ? `Extracted ${summary?.cv_extraction.extracted_skills_count ?? 0} skill(s)`
+          : extractionStatus === "failed"
+            ? "Analysis failed — retry in Profile"
+            : summary?.cv.filename || "Ready for skill extraction";
 
   const completion = summary?.profile_completion;
   const hasFullName = completion
     ? completion.has_full_name
     : Boolean(profile?.full_name && profile.full_name.trim().length >= 2);
+  const hasConfirmedSkills = Boolean(summary?.skills?.has_confirmed_skills);
   const completedSteps = completion
     ? completion.completed_steps
     : Number(hasFullName);
-  const totalSteps = completion ? completion.total_steps : 2;
+  const totalSteps = completion ? completion.total_steps : 3;
   const profileComplete = !loading && !error && completedSteps >= totalSteps;
+
+  const skillCategories = Object.entries(summary?.skills?.by_category ?? {});
+  const jobMatches = summary?.job_matches ?? [];
 
   const metrics = [
     {
+      label: "Confirmed Skills",
+      value: loading ? "…" : String(summary?.stats.confirmed_skills ?? 0),
+      hint: hasConfirmedSkills
+        ? "Used for job matching"
+        : "Confirm in Profile & CV",
+      icon: Sparkles,
+    },
+    {
+      label: "Available Jobs",
+      value: loading ? "…" : String(summary?.stats.available_jobs ?? 0),
+      hint: "Open published roles",
+      icon: Briefcase,
+    },
+    {
       label: "Verified Skills",
       value: String(summary?.stats.verified_skills ?? 0),
-      hint: "Earned from completed assessments",
+      hint: "Earned from assessments",
       icon: Award,
-    },
-    {
-      label: "Completed Assessments",
-      value: String(summary?.stats.completed_assessments ?? 0),
-      hint: "No attempts yet",
-      icon: ClipboardCheck,
-    },
-    {
-      label: "Pending Invites",
-      value: String(summary?.stats.pending_assessments ?? 0),
-      hint: "No pending invitations",
-      icon: Sparkles,
     },
     {
       label: "CV Status",
@@ -113,7 +125,7 @@ export function StudentDashboardPage() {
     <PortalShell
       portal="student"
       pageTitle="Student Dashboard"
-      pageDescription="Track your profile readiness, CV, and upcoming assessments."
+      pageDescription="Track your profile readiness, confirmed skills, and job matches."
       headerAction={
         <Button asChild variant="student" size="sm" className="hidden sm:inline-flex">
           <Link to="/student/profile">
@@ -135,12 +147,12 @@ export function StudentDashboardPage() {
             </CardTitle>
             <CardDescription className="mt-1">
               {profile?.email
-                ? `Signed in as ${profile.email}. Manage your CV and stay ready for new assessments.`
-                : "Manage your profile, upload your CV, and stay ready for new assessments."}
+                ? `Signed in as ${profile.email}. Review your skills and discover matching jobs.`
+                : "Review your skills and discover matching jobs."}
             </CardDescription>
           </div>
           <Button asChild variant="outline" size="sm">
-            <Link to="/student/assessments">View Assessments</Link>
+            <Link to="/student/jobs">Explore Jobs</Link>
           </Button>
         </CardHeader>
       </Card>
@@ -198,6 +210,138 @@ export function StudentDashboardPage() {
         })}
       </div>
 
+      {/* Skills by category & Job matches */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader className="flex flex-row items-start justify-between gap-2">
+            <div>
+              <CardTitle>Confirmed Skills by Category</CardTitle>
+              <CardDescription className="mt-1">
+                {hasConfirmedSkills
+                  ? "Self-confirmed from your CV review or added manually."
+                  : "Complete your CV skill review to populate your skill profile."}
+              </CardDescription>
+            </div>
+            <Button asChild variant="outline" size="sm">
+              <Link to="/student/profile">Edit Skills</Link>
+            </Button>
+          </CardHeader>
+          <CardContent>
+            {loading ? (
+              <div className="flex items-center gap-2 py-6 text-xs text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin text-student" />
+                Loading skills…
+              </div>
+            ) : skillCategories.length === 0 ? (
+              <div className="rounded-md border border-dashed bg-muted/30 px-4 py-8 text-center">
+                <p className="text-sm font-medium text-foreground">
+                  No confirmed skills yet
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Upload and analyze your CV, then confirm your skills in Profile &amp; CV.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {skillCategories.map(([cat, names]) => (
+                  <div key={cat} className="space-y-1.5">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      {cat}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {names.map((name) => (
+                        <Badge key={`${cat}-${name}`} variant="student">
+                          {name}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-start justify-between gap-2">
+            <div>
+              <CardTitle>Job Match Overview</CardTitle>
+              <CardDescription className="mt-1">
+                {hasConfirmedSkills
+                  ? "How your confirmed skills compare against open roles."
+                  : "Complete your CV skill review to see your job match."}
+              </CardDescription>
+            </div>
+            <Button asChild variant="outline" size="sm">
+              <Link to="/student/jobs">View All</Link>
+            </Button>
+          </CardHeader>
+          <CardContent>
+            {loading ? (
+              <div className="flex items-center gap-2 py-6 text-xs text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin text-student" />
+                Calculating matches…
+              </div>
+            ) : jobMatches.length === 0 ? (
+              <div className="rounded-md border border-dashed bg-muted/30 px-4 py-8 text-center text-xs text-muted-foreground">
+                No published jobs available right now.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {jobMatches.map((jm) => (
+                  <div
+                    key={jm.job_id}
+                    className="space-y-2 rounded-md border bg-card p-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-foreground">
+                          {jm.title}
+                        </p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {jm.company_name || "Hiring Company"}
+                        </p>
+                      </div>
+                      {jm.match_percentage !== null ? (
+                        <Badge
+                          variant={
+                            jm.match_percentage >= 75
+                              ? "hr"
+                              : jm.match_percentage >= 40
+                                ? "student"
+                                : "outline"
+                          }
+                        >
+                          {jm.match_percentage}% match
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline">Review skills</Badge>
+                      )}
+                    </div>
+                    {jm.missing_skills.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-[11px] text-muted-foreground">
+                          Missing:
+                        </span>
+                        {jm.missing_skills.map((ms) => (
+                          <Badge
+                            key={`${jm.job_id}-${ms}`}
+                            variant="destructive"
+                            className="px-1.5 py-0 text-[10px]"
+                          >
+                            {ms} ✕
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
       {/* Profile readiness & upcoming assessments */}
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
@@ -208,8 +352,8 @@ export function StudentDashboardPage() {
               </CardTitle>
               <CardDescription className="mt-1">
                 {profileComplete
-                  ? "Your account details and CV are saved and ready for applications."
-                  : "Finish these steps so employers can review your profile."}
+                  ? "Your account details, CV, and confirmed skills are saved."
+                  : "Finish these steps to unlock accurate job matching."}
               </CardDescription>
             </div>
             {!loading && !error && (
@@ -242,6 +386,22 @@ export function StudentDashboardPage() {
                     : "CV Not Uploaded"}
                 </span>
               </li>
+              <li className="flex items-center gap-2">
+                {hasConfirmedSkills ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-hr" />
+                ) : (
+                  <Circle className="h-4 w-4 shrink-0 text-muted-foreground" />
+                )}
+                <span
+                  className={
+                    hasConfirmedSkills ? "text-foreground" : "text-muted-foreground"
+                  }
+                >
+                  {hasConfirmedSkills
+                    ? `${summary?.stats.confirmed_skills} skill(s) confirmed`
+                    : "Review and confirm extracted skills"}
+                </span>
+              </li>
             </ul>
             <Button asChild variant={profileComplete ? "outline" : "student"} size="sm">
               <Link to="/student/profile">
@@ -267,8 +427,8 @@ export function StudentDashboardPage() {
                 No assessments assigned yet
               </p>
               <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-                Keep your CV up to date in Profile &amp; CV so you&apos;re ready when an
-                assessment arrives.
+                Keep your CV and confirmed skills up to date so you&apos;re ready when
+                assessments open.
               </p>
             </div>
           </CardContent>

@@ -132,6 +132,11 @@ class SupabaseClient:
         )
         return rows[0] if rows else payload
 
+    async def delete(
+        self, table: str, filters: Dict[str, str]
+    ) -> List[Dict[str, Any]]:
+        return await self._request("DELETE", table, params=filters) or []
+
     async def health_check(self) -> bool:
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:

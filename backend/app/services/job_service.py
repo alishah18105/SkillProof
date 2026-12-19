@@ -17,6 +17,9 @@ from app.schemas.job import (
     StudentJobListResponse,
     StudentJobResponse,
 )
+from app.schemas.skills import JobSkillMatch
+from app.services.skill_normalizer import match_student_skills_to_job
+from app.services.student_skills_service import get_confirmed_skill_names
 
 JOB_COLUMNS = (
     "id,hr_user_id,title,description,required_skills,optional_skills,"
@@ -92,16 +95,35 @@ def _serialize_hr_job(row: Dict[str, Any], applicants_count: int = 0) -> JobResp
 
 
 def _serialize_student_job(
-    row: Dict[str, Any], company_name: Optional[str] = None
+    row: Dict[str, Any],
+    company_name: Optional[str] = None,
+    confirmed_skills: Optional[List[str]] = None,
 ) -> StudentJobResponse:
     salary_disclosed = bool(row.get("salary_disclosed"))
+    required_skills = list(row.get("required_skills") or [])
+    optional_skills = list(row.get("optional_skills") or [])
+    match: Optional[JobSkillMatch] = None
+    if confirmed_skills:
+        computed = match_student_skills_to_job(
+            confirmed_skills=confirmed_skills,
+            required_skills=required_skills,
+            optional_skills=optional_skills,
+        )
+        match = JobSkillMatch(
+            match_percentage=int(computed["match_percentage"]) if computed["has_required_skills"] else None,  # type: ignore[arg-type]
+            matched_skills=list(computed["matched_skills"]),  # type: ignore[arg-type]
+            missing_skills=list(computed["missing_skills"]),  # type: ignore[arg-type]
+            optional_skills=list(computed["optional_skills"]),  # type: ignore[arg-type]
+            matched_optional_skills=list(computed["matched_optional_skills"]),  # type: ignore[arg-type]
+            has_required_skills=bool(computed["has_required_skills"]),
+        )
     return StudentJobResponse(
         id=str(row["id"]),
         title=str(row.get("title") or ""),
         description=str(row.get("description") or ""),
         company_name=company_name,
-        required_skills=list(row.get("required_skills") or []),
-        optional_skills=list(row.get("optional_skills") or []),
+        required_skills=required_skills,
+        optional_skills=optional_skills,
         employment_type=row.get("employment_type"),
         work_arrangement=row.get("work_arrangement"),
         location=row.get("location"),
@@ -111,6 +133,7 @@ def _serialize_student_job(
         assessment_required=bool(row.get("assessment_required")),
         assessment_duration_mins=row.get("assessment_duration_mins"),
         published_at=row.get("published_at") or row.get("created_at"),
+        match=match,
     )
 
 
@@ -348,6 +371,7 @@ async def close_job(
 
 async def list_published_jobs_for_students(
     db: SupabaseClient,
+    student_user_id: Optional[str] = None,
 ) -> StudentJobListResponse:
     rows = await db.select_many(
         "jobs",
@@ -355,6 +379,10 @@ async def list_published_jobs_for_students(
         columns=JOB_COLUMNS,
         order="published_at.desc.nullslast,created_at.desc",
     )
+    confirmed_skills: List[str] = []
+    if student_user_id:
+        confirmed_skills = await get_confirmed_skill_names(db, student_user_id)
+
     hr_ids = sorted({str(r["hr_user_id"]) for r in rows if r.get("hr_user_id")})
     company_map: Dict[str, str] = {}
     if hr_ids:
@@ -369,14 +397,23 @@ async def list_published_jobs_for_students(
                 company_map[str(p["user_id"])] = name
 
     jobs = [
-        _serialize_student_job(r, company_name=company_map.get(str(r.get("hr_user_id"))))
+        _serialize_student_job(
+            r,
+            company_name=company_map.get(str(r.get("hr_user_id"))),
+            confirmed_skills=confirmed_skills if confirmed_skills else None,
+        )
         for r in rows
     ]
-    return StudentJobListResponse(jobs=jobs)
+    return StudentJobListResponse(
+        jobs=jobs,
+        has_confirmed_skills=len(confirmed_skills) > 0,
+    )
 
 
 async def get_published_job_for_student(
-    db: SupabaseClient, job_id: str
+    db: SupabaseClient,
+    job_id: str,
+    student_user_id: Optional[str] = None,
 ) -> StudentJobResponse:
     validated_id = _validate_job_id(job_id)
     row = await db.select_one(
@@ -390,6 +427,10 @@ async def get_published_job_for_student(
             status_code=status.HTTP_404_NOT_FOUND,
             code="JOB_NOT_FOUND",
         )
+    confirmed_skills: List[str] = []
+    if student_user_id:
+        confirmed_skills = await get_confirmed_skill_names(db, student_user_id)
+
     company_name: Optional[str] = None
     if row.get("hr_user_id"):
         hr_prof = await db.select_one(
@@ -399,4 +440,8 @@ async def get_published_job_for_student(
         )
         if hr_prof and (hr_prof.get("company_name") or "").strip():
             company_name = hr_prof["company_name"].strip()
-    return _serialize_student_job(row, company_name=company_name)
+    return _serialize_student_job(
+        row,
+        company_name=company_name,
+        confirmed_skills=confirmed_skills if confirmed_skills else None,
+    )

@@ -226,6 +226,36 @@ class SupabaseStorageService:
             return f"{self._project_url}{signed_rel}", ttl
         return f"{self._storage_url}{signed_rel}", ttl
 
+    async def download_object(self, storage_path: str) -> bytes:
+        """Download private object bytes strictly on the backend (never public)."""
+        encoded = _encode_object_path(storage_path)
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(
+                f"{self._storage_url}/object/{quote(self._bucket, safe='')}/{encoded}",
+                headers=self._auth_headers,
+            )
+
+        if response.status_code == 404:
+            raise AppError(
+                message="CV file could not be found in private storage.",
+                status_code=status.HTTP_404_NOT_FOUND,
+                code="CV_FILE_NOT_FOUND",
+            )
+        if response.status_code >= 400:
+            logger.error(
+                "Supabase Storage download failed (%s) bucket=%s path=%s: %s",
+                response.status_code,
+                self._bucket,
+                storage_path,
+                response.text[:400],
+            )
+            raise AppError(
+                message="Failed to retrieve document from private storage.",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                code="STORAGE_DOWNLOAD_FAILED",
+            )
+        return response.content
+
     async def delete_object(self, storage_path: str) -> None:
         encoded = _encode_object_path(storage_path)
         async with httpx.AsyncClient(timeout=15.0) as client:

@@ -50,6 +50,20 @@ class FakeSupabaseDB:
             return self.profiles.get(uid)
         return None
 
+    async def select_many(
+        self,
+        table: str,
+        filters: Optional[Dict[str, str]] = None,
+        columns: str = "*",
+        order: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        return []
+
+    async def delete(
+        self, table: str, filters: Dict[str, str]
+    ) -> List[Dict[str, Any]]:
+        return []
+
     async def upsert_one(
         self, table: str, payload: Dict[str, Any], on_conflict: str
     ) -> Dict[str, Any]:
@@ -350,14 +364,14 @@ class BackendFoundationTests(unittest.TestCase):
             fake_db.profiles["uid-alice"]["cv_storage_path"], cv["storage_path"]
         )
 
-        # Dashboard reflects cv_uploaded=True and real profile completion
+        # Dashboard reflects cv_uploaded=True and real profile completion (3 steps now: name, CV, skills)
         dash = self.client.get("/api/v1/student/dashboard/summary")
         dash_body = dash.json()
         self.assertTrue(dash_body["stats"]["cv_uploaded"])
         self.assertTrue(dash_body["cv"]["uploaded"])
         self.assertEqual(dash_body["cv"]["filename"], "alice-cv.pdf")
         self.assertEqual(dash_body["profile_completion"]["completed_steps"], 2)
-        self.assertEqual(dash_body["profile_completion"]["total_steps"], 2)
+        self.assertEqual(dash_body["profile_completion"]["total_steps"], 3)
 
         # Retrieve after "page refresh"
         res_get = self.client.get("/api/v1/student/cv")

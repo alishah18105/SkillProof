@@ -22,6 +22,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "@/contexts/AuthContext";
+import { SkillReviewPanel } from "@/modules/student/components/SkillReviewPanel";
 import { updateMyProfile } from "@/services/authService";
 import {
   deleteStudentCV,
@@ -330,6 +331,8 @@ export function StudentProfilePage() {
           </CardContent>
         </Card>
       </div>
+
+      <SkillReviewPanel hasCv={Boolean(cv)} />
     </PortalShell>
   );
 }

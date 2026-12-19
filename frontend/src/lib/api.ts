@@ -121,6 +121,11 @@ export const apiClient = {
     formData: FormData,
     options?: Omit<RequestOptions, "method" | "body">
   ) => apiRequest<T>(path, { ...options, method: "POST", body: formData }),
+  put: <T>(
+    path: string,
+    body?: unknown,
+    options?: Omit<RequestOptions, "method" | "body">
+  ) => apiRequest<T>(path, { ...options, method: "PUT", body }),
   patch: <T>(
     path: string,
     body?: unknown,
