@@ -4,16 +4,19 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import {
   confirmPasswordReset as firebaseConfirmPasswordReset,
   createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
   updateProfile,
   verifyPasswordResetCode,
@@ -59,13 +62,13 @@ interface AuthContextValue {
     password: string,
     extra: HRRegistrationExtra
   ) => Promise<UserProfile>;
-  loginWithGoogle: (expectedRole: UserRole) => Promise<UserProfile>;
-  registerStudentWithGoogle: () => Promise<UserProfile>;
+  loginWithGoogle: (expectedRole: UserRole) => Promise<UserProfile | null>;
+  registerStudentWithGoogle: () => Promise<UserProfile | null>;
   registerHRWithGoogle: (extra: {
     companyName: string;
     jobTitle?: string;
     inviteCode?: string;
-  }) => Promise<UserProfile>;
+  }) => Promise<UserProfile | null>;
   logout: () => Promise<void>;
   requestPasswordReset: (email: string) => Promise<void>;
   verifyResetCode: (oobCode: string) => Promise<string>;
@@ -75,10 +78,75 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+const PENDING_REDIRECT_KEY = "skillproof_google_redirect_pending";
+const PENDING_REDIRECT_TTL_MS = 10 * 60 * 1000;
+
+type PendingGoogleRedirect =
+  | { mode: "login"; expectedRole: UserRole; createdAt: number }
+  | {
+      mode: "hr_register";
+      companyName: string;
+      jobTitle?: string;
+      inviteCode?: string;
+      createdAt: number;
+    };
+
+function savePendingRedirect(payload: PendingGoogleRedirect): void {
+  try {
+    sessionStorage.setItem(PENDING_REDIRECT_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota/privacy restrictions
+  }
+}
+
+function consumePendingRedirect(): PendingGoogleRedirect | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_REDIRECT_KEY);
+    if (!raw) return null;
+    // Remove immediately to prevent any redirect or processing loop.
+    sessionStorage.removeItem(PENDING_REDIRECT_KEY);
+    const parsed = JSON.parse(raw) as PendingGoogleRedirect;
+    if (!parsed || typeof parsed.createdAt !== "number") return null;
+    if (Date.now() - parsed.createdAt > PENDING_REDIRECT_TTL_MS) return null;
+    if (
+      parsed.mode === "login" &&
+      (parsed.expectedRole === "student" || parsed.expectedRole === "hr")
+    ) {
+      return parsed;
+    }
+    if (parsed.mode === "hr_register" && typeof parsed.companyName === "string") {
+      return parsed;
+    }
+    return null;
+  } catch {
+    try {
+      sessionStorage.removeItem(PENDING_REDIRECT_KEY);
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+}
+
+function clearPendingRedirect(): void {
+  try {
+    sessionStorage.removeItem(PENDING_REDIRECT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function getFirebaseErrorCode(error: unknown): string | null {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    return String((error as { code: string }).code);
+  }
+  return null;
+}
+
 function mapFirebaseError(error: unknown): string {
   if (error instanceof ApiError) return error.message;
-  if (typeof error === "object" && error !== null && "code" in error) {
-    const code = String((error as { code: string }).code);
+  const code = getFirebaseErrorCode(error);
+  if (code) {
     switch (code) {
       case "auth/invalid-credential":
       case "auth/wrong-password":
@@ -90,10 +158,20 @@ function mapFirebaseError(error: unknown): string {
         return "Password must be at least 6 characters long.";
       case "auth/invalid-email":
         return "Please enter a valid email address.";
+      case "auth/popup-blocked":
+        return "Your browser blocked the Google sign-in popup. Redirecting to Google instead.";
       case "auth/popup-closed-by-user":
         return "Google sign-in popup was closed before completing.";
       case "auth/cancelled-popup-request":
         return "Sign-in was cancelled. Please try again.";
+      case "auth/redirect-cancelled-by-user":
+        return "Google sign-in redirect was cancelled before completing.";
+      case "auth/redirect-operation-pending":
+        return "A Google sign-in redirect is already in progress. Please wait a moment.";
+      case "auth/unauthorized-domain":
+        return "This domain is not authorized for Google Sign-In in Firebase Authentication.";
+      case "auth/web-storage-unsupported":
+        return "Your browser blocks storage required for Google sign-in redirect. Enable cookies/storage and try again.";
       case "auth/too-many-requests":
         return "Too many attempts. Please wait a moment and try again.";
       case "auth/network-request-failed":
@@ -125,6 +203,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  const googleInFlightRef = useRef(false);
+  const redirectTaskRef = useRef<Promise<void> | null>(null);
+  const redirectFinalizedUidRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const clearAuthError = useCallback(() => setAuthError(null), []);
 
   const syncProfileFromBackend = useCallback(
@@ -148,24 +238,170 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  const completeGoogleLogin = useCallback(
+    async (user: FirebaseUser, expectedRole: UserRole): Promise<UserProfile> => {
+      const firebaseAuth = ensureFirebaseAuth();
+      const token = await user.getIdToken(true);
+
+      let serverProfile: UserProfile | null = null;
+      try {
+        serverProfile = await fetchMyProfile(token);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          if (expectedRole === "student") {
+            // Students may auto-onboard via Google; HR NEVER auto-onboards via Google
+            const registered = await registerStudentOnBackend(
+              user.displayName || user.email?.split("@")[0] || "Student",
+              token
+            );
+            await user.getIdToken(true);
+            setFirebaseUser(user);
+            setProfile(registered.user);
+            setAuthError(null);
+            return registered.user;
+          }
+          await firebaseSignOut(firebaseAuth);
+          setProfile(null);
+          throw new Error(
+            "No authorized HR account exists for this Google user. Please complete HR registration with an invite code or approved corporate email."
+          );
+        }
+        throw err;
+      }
+
+      if (serverProfile.role !== expectedRole) {
+        await firebaseSignOut(firebaseAuth);
+        setProfile(null);
+        const actualName = serverProfile.role === "hr" ? "HR" : "Student";
+        throw new Error(
+          `This Google account is registered as ${actualName}. Please sign in via the ${actualName} portal.`
+        );
+      }
+
+      setFirebaseUser(user);
+      setProfile(serverProfile);
+      setAuthError(null);
+      return serverProfile;
+    },
+    []
+  );
+
+  const completeGoogleHRRegister = useCallback(
+    async (
+      user: FirebaseUser,
+      extra: {
+        companyName: string;
+        jobTitle?: string;
+        inviteCode?: string;
+      }
+    ): Promise<UserProfile> => {
+      const firebaseAuth = ensureFirebaseAuth();
+      try {
+        const token = await user.getIdToken(true);
+        const res = await registerHROnBackend(
+          {
+            fullName: user.displayName || user.email?.split("@")[0] || "HR User",
+            companyName: extra.companyName,
+            jobTitle: extra.jobTitle,
+            inviteCode: extra.inviteCode,
+          },
+          token
+        );
+        await user.getIdToken(true);
+        setFirebaseUser(user);
+        setProfile(res.user);
+        setAuthError(null);
+        return res.user;
+      } catch (err) {
+        await firebaseSignOut(firebaseAuth).catch(() => {});
+        setProfile(null);
+        throw err;
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     if (!auth) {
       setLoading(false);
       return;
     }
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      if (user) {
-        await syncProfileFromBackend(user);
-      } else {
+    let active = true;
+    const firebaseAuth = auth;
+
+    // Resolve any pending Google redirect sign-in ONCE and share the promise
+    // across React 18 StrictMode double-mounts so results are never dropped or duplicated.
+    if (!redirectTaskRef.current) {
+      redirectTaskRef.current = (async () => {
+        try {
+          const result = await getRedirectResult(firebaseAuth);
+          if (result?.user) {
+            const pending = consumePendingRedirect();
+            try {
+              if (pending?.mode === "hr_register") {
+                await completeGoogleHRRegister(result.user, pending);
+              } else if (pending?.mode === "login") {
+                await completeGoogleLogin(result.user, pending.expectedRole);
+              } else {
+                // No pending intent metadata (e.g. expired/cleared): sync only, never auto-assign role.
+                if (mountedRef.current) setFirebaseUser(result.user);
+                await syncProfileFromBackend(result.user);
+              }
+              redirectFinalizedUidRef.current = result.user.uid;
+            } catch (err) {
+              if (mountedRef.current) {
+                setAuthError(mapFirebaseError(err));
+              }
+            }
+          } else {
+            // No redirect user returned; clear any stale intent so it cannot trigger later.
+            clearPendingRedirect();
+          }
+        } catch (err) {
+          clearPendingRedirect();
+          if (mountedRef.current) {
+            setAuthError(
+              `Google redirect sign-in failed: ${mapFirebaseError(err)}`
+            );
+          }
+        }
+      })();
+    }
+    const redirectTask = redirectTaskRef.current;
+
+    const unsubscribe = onAuthStateChanged(firebaseAuth, async (user) => {
+      await redirectTask;
+      if (!active) return;
+
+      // Read live auth user in case the redirect handler signed out due to role mismatch.
+      const effectiveUser = firebaseAuth.currentUser ?? null;
+      if (!effectiveUser) {
+        redirectFinalizedUidRef.current = null;
+        setFirebaseUser(null);
         setProfile(null);
+        if (active) setLoading(false);
+        return;
       }
-      setLoading(false);
+
+      if (redirectFinalizedUidRef.current === effectiveUser.uid) {
+        redirectFinalizedUidRef.current = null;
+        if (active) setLoading(false);
+        return;
+      }
+
+      setFirebaseUser(user ?? effectiveUser);
+      await syncProfileFromBackend(effectiveUser);
+      if (active) {
+        setLoading(false);
+      }
     });
 
-    return () => unsubscribe();
-  }, [syncProfileFromBackend]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [completeGoogleHRRegister, completeGoogleLogin, syncProfileFromBackend]);
 
   const refreshProfile = useCallback(async () => {
     if (!auth?.currentUser) return null;
@@ -288,59 +524,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const loginWithGoogle = useCallback(
-    async (expectedRole: UserRole): Promise<UserProfile> => {
+    async (expectedRole: UserRole): Promise<UserProfile | null> => {
       const firebaseAuth = ensureFirebaseAuth();
+      if (googleInFlightRef.current) {
+        return null;
+      }
+      googleInFlightRef.current = true;
       setAuthError(null);
+      clearPendingRedirect();
       try {
         const cred = await signInWithPopup(firebaseAuth, googleProvider);
-        const token = await cred.user.getIdToken(true);
-
-        let serverProfile: UserProfile | null = null;
-        try {
-          serverProfile = await fetchMyProfile(token);
-        } catch (err) {
-          if (err instanceof ApiError && err.status === 404) {
-            if (expectedRole === "student") {
-              // Students may auto-onboard via Google; HR NEVER auto-onboards via Google
-              const registered = await registerStudentOnBackend(
-                cred.user.displayName || cred.user.email?.split("@")[0] || "Student",
-                token
-              );
-              await cred.user.getIdToken(true);
-              setFirebaseUser(cred.user);
-              setProfile(registered.user);
-              return registered.user;
-            }
-            await firebaseSignOut(firebaseAuth);
-            throw new Error(
-              "No authorized HR account exists for this Google user. Please complete HR registration with an invite code or approved corporate email."
-            );
-          }
-          throw err;
-        }
-
-        if (serverProfile.role !== expectedRole) {
-          await firebaseSignOut(firebaseAuth);
-          setProfile(null);
-          const actualName = serverProfile.role === "hr" ? "HR" : "Student";
-          throw new Error(
-            `This Google account is registered as ${actualName}. Please sign in via the ${actualName} portal.`
-          );
-        }
-
-        setFirebaseUser(cred.user);
-        setProfile(serverProfile);
-        return serverProfile;
+        return await completeGoogleLogin(cred.user, expectedRole);
       } catch (err) {
+        if (getFirebaseErrorCode(err) === "auth/popup-blocked") {
+          savePendingRedirect({
+            mode: "login",
+            expectedRole,
+            createdAt: Date.now(),
+          });
+          try {
+            await signInWithRedirect(firebaseAuth, googleProvider);
+            return null;
+          } catch (redirectErr) {
+            clearPendingRedirect();
+            const message = `Google popup was blocked and redirect sign-in failed: ${mapFirebaseError(redirectErr)}`;
+            setAuthError(message);
+            throw new Error(message);
+          }
+        }
         const message = mapFirebaseError(err);
         setAuthError(message);
         throw new Error(message);
+      } finally {
+        googleInFlightRef.current = false;
       }
     },
-    []
+    [completeGoogleLogin]
   );
 
-  const registerStudentWithGoogle = useCallback(async (): Promise<UserProfile> => {
+  const registerStudentWithGoogle = useCallback(async (): Promise<UserProfile | null> => {
     return loginWithGoogle("student");
   }, [loginWithGoogle]);
 
@@ -349,39 +571,51 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       companyName: string;
       jobTitle?: string;
       inviteCode?: string;
-    }): Promise<UserProfile> => {
+    }): Promise<UserProfile | null> => {
       const firebaseAuth = ensureFirebaseAuth();
+      if (googleInFlightRef.current) {
+        return null;
+      }
+      googleInFlightRef.current = true;
       setAuthError(null);
+      clearPendingRedirect();
       try {
         const cred = await signInWithPopup(firebaseAuth, googleProvider);
-        const token = await cred.user.getIdToken(true);
-        const res = await registerHROnBackend(
-          {
-            fullName:
-              cred.user.displayName || cred.user.email?.split("@")[0] || "HR User",
+        return await completeGoogleHRRegister(cred.user, extra);
+      } catch (err) {
+        if (getFirebaseErrorCode(err) === "auth/popup-blocked") {
+          savePendingRedirect({
+            mode: "hr_register",
             companyName: extra.companyName,
             jobTitle: extra.jobTitle,
             inviteCode: extra.inviteCode,
-          },
-          token
-        );
-        await cred.user.getIdToken(true);
-        setFirebaseUser(cred.user);
-        setProfile(res.user);
-        return res.user;
-      } catch (err) {
+            createdAt: Date.now(),
+          });
+          try {
+            await signInWithRedirect(firebaseAuth, googleProvider);
+            return null;
+          } catch (redirectErr) {
+            clearPendingRedirect();
+            const message = `Google popup was blocked and redirect sign-in failed: ${mapFirebaseError(redirectErr)}`;
+            setAuthError(message);
+            throw new Error(message);
+          }
+        }
         await firebaseSignOut(firebaseAuth).catch(() => {});
         setProfile(null);
         const message = mapFirebaseError(err);
         setAuthError(message);
         throw new Error(message);
+      } finally {
+        googleInFlightRef.current = false;
       }
     },
-    []
+    [completeGoogleHRRegister]
   );
 
   const logout = useCallback(async () => {
     const firebaseAuth = ensureFirebaseAuth();
+    clearPendingRedirect();
     await firebaseSignOut(firebaseAuth);
     setFirebaseUser(null);
     setProfile(null);

@@ -21,8 +21,14 @@ export function LoginPage({ portal }: LoginPageProps) {
   const isHR = portal === "hr";
   const navigate = useNavigate();
   const location = useLocation();
-  const { loginWithEmail, loginWithGoogle, requestPasswordReset, isConfigured } =
-    useAuth();
+  const {
+    loginWithEmail,
+    loginWithGoogle,
+    requestPasswordReset,
+    isConfigured,
+    authError,
+    clearAuthError,
+  } = useAuth();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -67,9 +73,15 @@ export function LoginPage({ portal }: LoginPageProps) {
 
   async function handleGoogleLogin() {
     setError(null);
+    clearAuthError();
     setGoogleLoading(true);
     try {
-      await loginWithGoogle(portal);
+      const userProfile = await loginWithGoogle(portal);
+      if (!userProfile) {
+        // Redirect fallback initiated; browser will navigate to Google.
+        toast.info("Popup blocked. Redirecting to Google sign-in…");
+        return;
+      }
       toast.success(`Signed in with Google (${isHR ? "HR" : "Student"}).`);
       navigate(redirectTarget, { replace: true });
     } catch (err) {
@@ -132,11 +144,11 @@ export function LoginPage({ portal }: LoginPageProps) {
             </Alert>
           )}
 
-          {error && (
+          {(error || authError) && (
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
               <AlertTitle>Authentication error</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription>{error || authError}</AlertDescription>
             </Alert>
           )}
 
