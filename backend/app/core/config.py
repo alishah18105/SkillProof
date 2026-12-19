@@ -58,7 +58,13 @@ class Settings(BaseSettings):
 
     # Gemini AI configuration
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-3.6-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    # Optional comma-separated fallback models tried only if primary exhausts transient retries
+    GEMINI_FALLBACK_MODELS: str = "gemini-3.1-flash-lite"
+    GEMINI_TIMEOUT_SECONDS: float = 25.0
+    GEMINI_MAX_RETRIES: int = 2
+    GEMINI_RETRY_BACKOFF_SECONDS: float = 1.5
+    GEMINI_RETRY_MAX_DELAY_SECONDS: float = 6.0
 
     @property
     def cors_origins_list(self) -> List[str]:
@@ -88,6 +94,21 @@ class Settings(BaseSettings):
             if cleaned not in normalized:
                 normalized.append(cleaned)
         return normalized
+
+    @property
+    def gemini_models_chain(self) -> List[str]:
+        """Ordered, deduplicated list of Gemini models to try (primary first)."""
+        primary = self.GEMINI_MODEL.strip() or "gemini-3.5-flash-lite"
+        fallbacks = [
+            m.strip()
+            for m in self.GEMINI_FALLBACK_MODELS.split(",")
+            if m.strip()
+        ]
+        chain: List[str] = []
+        for candidate in [primary, *fallbacks]:
+            if candidate not in chain:
+                chain.append(candidate)
+        return chain
 
     @property
     def hr_allowed_domains_list(self) -> List[str]:

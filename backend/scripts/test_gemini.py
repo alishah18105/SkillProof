@@ -2,7 +2,7 @@
 
 Security:
 - Backend-only CLI script (NOT exposed as an HTTP endpoint).
-- Reads GEMINI_API_KEY and GEMINI_MODEL (default: gemini-3.6-flash) from backend/.env.
+- Reads GEMINI_API_KEY, GEMINI_MODEL (default: gemini-3.5-flash-lite), timeout, and retry settings from backend/.env.
 - Never prints or logs the API key.
 
 Run from workspace root:
@@ -12,6 +12,7 @@ Or from backend/:
 """
 
 import sys
+import time
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -38,10 +39,14 @@ def _classify_error(exc: Exception, api_key: str) -> str:
 
     if code in (401, 403) or "API_KEY_INVALID" in upper or "UNAUTHENTICATED" in upper or "PERMISSION_DENIED" in upper:
         return f"AUTHENTICATION ERROR (HTTP {code or '401/403'}): Check GEMINI_API_KEY validity and API restrictions. Details: {msg}"
+    if code == 400 or "INVALID_ARGUMENT" in upper:
+        return f"INVALID REQUEST ERROR (HTTP {code or 400}): Check prompt and config compatibility. Details: {msg}"
     if code == 404 or "NOT_FOUND" in upper or ("MODEL" in upper and "NOT" in upper and ("FOUND" in upper or "SUPPORT" in upper)):
         return f"INVALID/UNAVAILABLE MODEL ERROR (HTTP {code or 404}): Requested model may not exist or be enabled for this key. Details: {msg}"
     if code == 429 or "RESOURCE_EXHAUSTED" in upper or "QUOTA" in upper or "RATE_LIMIT" in upper:
         return f"QUOTA / RATE-LIMIT ERROR (HTTP {code or 429}): Quota exhausted or rate limited. Details: {msg}"
+    if code == 503 or "UNAVAILABLE" in upper:
+        return f"SERVICE UNAVAILABLE (HTTP {code or 503}): Model is temporarily overloaded. Details: {msg}"
     if code == 504 or "DEADLINE_EXCEEDED" in upper or "TIMEOUT" in upper or "TIMED OUT" in upper or isinstance(exc, TimeoutError):
         return f"TIMEOUT ERROR (HTTP {code or 'timeout'}): Gemini API request timed out / deadline exceeded. Details: {msg}"
     if any(k in upper for k in ("CONNECTERROR", "NAME RESOLUTION", "GETADDRINFO", "NETWORK", "CONNECTION")):
@@ -51,9 +56,15 @@ def _classify_error(exc: Exception, api_key: str) -> str:
 
 def main() -> int:
     api_key = settings.GEMINI_API_KEY.strip()
-    model = settings.GEMINI_MODEL.strip() or "gemini-3.6-flash"
+    model = settings.GEMINI_MODEL.strip() or "gemini-3.5-flash-lite"
+    timeout_s = max(1.0, float(settings.GEMINI_TIMEOUT_SECONDS))
+    timeout_ms = int(timeout_s * 1000)
 
     print(f"Configured model: {model}")
+    print(f"Configured timeout: {timeout_s:.1f}s")
+    print(f"Configured max retries: {settings.GEMINI_MAX_RETRIES}")
+    if settings.GEMINI_FALLBACK_MODELS.strip():
+        print(f"Configured fallback models (not used by single-model probe): {settings.GEMINI_FALLBACK_MODELS.strip()}")
     print(f"GEMINI_API_KEY configured: {bool(api_key)}")
 
     if not api_key:
@@ -71,21 +82,30 @@ def main() -> int:
     try:
         client = genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(timeout=60000),
+            http_options=types.HttpOptions(
+                timeout=timeout_ms,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
         )
         # Read-only model check (does not switch models)
+        t0 = time.perf_counter()
         model_info = client.models.get(model=model)
         resolved_name = getattr(model_info, "name", None)
         if resolved_name:
-            print(f"Verified model metadata: {resolved_name}")
+            print(f"Verified model metadata: {resolved_name} ({time.perf_counter() - t0:.2f}s)")
+
+        t1 = time.perf_counter()
         response = client.models.generate_content(
             model=model,
             contents=PROMPT,
             config=types.GenerateContentConfig(
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
+                thinking_config=types.ThinkingConfig(
+                    thinking_level=types.ThinkingLevel.MINIMAL
+                ),
                 max_output_tokens=64,
             ),
         )
+        elapsed = time.perf_counter() - t1
     except genai_errors.APIError as exc:
         print(_classify_error(exc, api_key))
         return 1
@@ -99,6 +119,7 @@ def main() -> int:
     print(f"Requested model: {model}")
     if model_version:
         print(f"Reported model_version: {model_version}")
+    print(f"Elapsed: {elapsed:.2f}s")
     print(f"Response text: {text!r}")
 
     if not text:
