@@ -56,8 +56,9 @@ class Settings(BaseSettings):
     # Firebase App Check enforcement (keep false until frontend+backend tested)
     APP_CHECK_ENFORCED: bool = False
 
-    # Future AI phase
+    # Gemini AI configuration
     GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-3.6-flash"
 
     @property
     def cors_origins_list(self) -> List[str]:
