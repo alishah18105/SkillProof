@@ -415,7 +415,7 @@ class SkillExtractionAndMatchingTests(unittest.TestCase):
         return r
 
     def test_gemini_retries_transient_503_504_429_and_succeeds(self) -> None:
-        from app.services import gemini_cv_service
+        from app.services import gemini_client, gemini_cv_service
 
         valid_payload = json.dumps(
             {
@@ -449,13 +449,13 @@ class SkillExtractionAndMatchingTests(unittest.TestCase):
                 self.http_options = http_options
 
         with (
-            patch.object(gemini_cv_service.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
-            patch.object(gemini_cv_service.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
-            patch.object(gemini_cv_service.settings, "GEMINI_FALLBACK_MODELS", ""),
-            patch.object(gemini_cv_service.settings, "GEMINI_MAX_RETRIES", 2),
-            patch.object(gemini_cv_service.settings, "GEMINI_TIMEOUT_SECONDS", 15.0),
+            patch.object(gemini_client.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
+            patch.object(gemini_client.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
+            patch.object(gemini_client.settings, "GEMINI_FALLBACK_MODELS", ""),
+            patch.object(gemini_client.settings, "GEMINI_MAX_RETRIES", 2),
+            patch.object(gemini_client.settings, "GEMINI_TIMEOUT_SECONDS", 15.0),
             patch("google.genai.Client", FakeClient),
-            patch("app.services.gemini_cv_service.time.sleep") as mock_sleep,
+            patch("app.services.gemini_client.time.sleep") as mock_sleep,
         ):
             analysis, model_used = gemini_cv_service.analyze_cv_text_with_gemini("Skills: Python")
 
@@ -480,12 +480,12 @@ class SkillExtractionAndMatchingTests(unittest.TestCase):
                 self.models = FakeModels429()
 
         with (
-            patch.object(gemini_cv_service.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
-            patch.object(gemini_cv_service.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
-            patch.object(gemini_cv_service.settings, "GEMINI_FALLBACK_MODELS", ""),
-            patch.object(gemini_cv_service.settings, "GEMINI_MAX_RETRIES", 2),
+            patch.object(gemini_client.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
+            patch.object(gemini_client.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
+            patch.object(gemini_client.settings, "GEMINI_FALLBACK_MODELS", ""),
+            patch.object(gemini_client.settings, "GEMINI_MAX_RETRIES", 2),
             patch("google.genai.Client", FakeClient429),
-            patch("app.services.gemini_cv_service.time.sleep") as mock_sleep2,
+            patch("app.services.gemini_client.time.sleep") as mock_sleep2,
         ):
             analysis2, _ = gemini_cv_service.analyze_cv_text_with_gemini("Skills: Python")
 
@@ -494,7 +494,7 @@ class SkillExtractionAndMatchingTests(unittest.TestCase):
         self.assertEqual([s.name for s in analysis2.skills], ["Python"])
 
     def test_gemini_permanent_errors_do_not_retry(self) -> None:
-        from app.services import gemini_cv_service
+        from app.services import gemini_client, gemini_cv_service
 
         for code, expected_err_code in (
             (400, "GEMINI_INVALID_REQUEST"),
@@ -516,12 +516,12 @@ class SkillExtractionAndMatchingTests(unittest.TestCase):
                     self.models = FakeModelsPerm()
 
             with (
-                patch.object(gemini_cv_service.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
-                patch.object(gemini_cv_service.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
-                patch.object(gemini_cv_service.settings, "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite"),
-                patch.object(gemini_cv_service.settings, "GEMINI_MAX_RETRIES", 2),
+                patch.object(gemini_client.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
+                patch.object(gemini_client.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
+                patch.object(gemini_client.settings, "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite"),
+                patch.object(gemini_client.settings, "GEMINI_MAX_RETRIES", 2),
                 patch("google.genai.Client", FakeClientPerm),
-                patch("app.services.gemini_cv_service.time.sleep") as mock_sleep,
+                patch("app.services.gemini_client.time.sleep") as mock_sleep,
             ):
                 with self.assertRaises(AppError) as ctx:
                     gemini_cv_service.analyze_cv_text_with_gemini("Skills: Python")
@@ -531,7 +531,7 @@ class SkillExtractionAndMatchingTests(unittest.TestCase):
             self.assertEqual(ctx.exception.code, expected_err_code)
 
     def test_gemini_exhausted_timeout_writes_single_failed_extraction_and_uses_fallback(self) -> None:
-        from app.services import gemini_cv_service
+        from app.services import gemini_client, gemini_cv_service
 
         cv_path = "users/stu-alice/documents/uuid-alice.pdf"
         self.db.student_profiles["stu-alice"] = {
@@ -563,12 +563,12 @@ class SkillExtractionAndMatchingTests(unittest.TestCase):
                 "app.services.student_skills_service.extract_cv_text",
                 return_value=("Skills: Python, React " * 5, 100),
             ),
-            patch.object(gemini_cv_service.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
-            patch.object(gemini_cv_service.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
-            patch.object(gemini_cv_service.settings, "GEMINI_FALLBACK_MODELS", ""),
-            patch.object(gemini_cv_service.settings, "GEMINI_MAX_RETRIES", 2),
+            patch.object(gemini_client.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
+            patch.object(gemini_client.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
+            patch.object(gemini_client.settings, "GEMINI_FALLBACK_MODELS", ""),
+            patch.object(gemini_client.settings, "GEMINI_MAX_RETRIES", 2),
             patch("google.genai.Client", FakeClientTimeout),
-            patch("app.services.gemini_cv_service.time.sleep"),
+            patch("app.services.gemini_client.time.sleep"),
         ):
             resp = self.client.post("/api/v1/student/cv/analyze")
 
@@ -606,12 +606,12 @@ class SkillExtractionAndMatchingTests(unittest.TestCase):
                 self.models = FakeModelsFallback()
 
         with (
-            patch.object(gemini_cv_service.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
-            patch.object(gemini_cv_service.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
-            patch.object(gemini_cv_service.settings, "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite"),
-            patch.object(gemini_cv_service.settings, "GEMINI_MAX_RETRIES", 1),
+            patch.object(gemini_client.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
+            patch.object(gemini_client.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
+            patch.object(gemini_client.settings, "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite"),
+            patch.object(gemini_client.settings, "GEMINI_MAX_RETRIES", 1),
             patch("google.genai.Client", FakeClientFallback),
-            patch("app.services.gemini_cv_service.time.sleep"),
+            patch("app.services.gemini_client.time.sleep"),
         ):
             analysis, model_used = gemini_cv_service.analyze_cv_text_with_gemini("Skills: Python")
 

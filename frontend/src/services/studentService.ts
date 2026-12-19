@@ -42,6 +42,18 @@ export interface StudentDashboardSummary {
     by_category: Record<string, string[]>;
   };
   job_matches: StudentJobMatchSummary[];
+  self_assessments?: {
+    completed: number;
+    in_progress: number;
+    latest: {
+      id: string;
+      title: string;
+      status: string;
+      overall_score: number | null;
+      question_count: number;
+      created_at: string | null;
+    } | null;
+  };
   profile_completion: {
     has_full_name: boolean;
     has_cv: boolean;
