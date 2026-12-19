@@ -396,6 +396,229 @@ class SkillExtractionAndMatchingTests(unittest.TestCase):
         self.assertEqual(len(self.db.student_skills), 0)
         self.assertEqual(self.db.cv_extractions[-1]["status"], "failed")
 
+    def _make_fake_api_error(self, code: int, status_text: str, message: str) -> Exception:
+        class FakeAPIError(Exception):
+            def __init__(self) -> None:
+                super().__init__(message)
+                self.code = code
+                self.status = status_text
+
+        return FakeAPIError()
+
+    def _make_fake_response(self, text: str, model_version: str = "gemini-3.5-flash-lite") -> Any:
+        class FakeResponse:
+            pass
+
+        r = FakeResponse()
+        r.text = text
+        r.model_version = model_version
+        return r
+
+    def test_gemini_retries_transient_503_504_429_and_succeeds(self) -> None:
+        from app.services import gemini_cv_service
+
+        valid_payload = json.dumps(
+            {
+                "skills": [
+                    {"name": "py", "category": "Programming Language", "evidence": "Used Python"}
+                ],
+                "education": [],
+                "projects": [],
+                "certifications": [],
+                "experience": [],
+            }
+        )
+        calls: List[str] = []
+
+        class FakeModels:
+            def generate_content(self, model: str, contents: str, config: Any) -> Any:
+                calls.append(model)
+                if len(calls) == 1:
+                    raise self_err_503
+                if len(calls) == 2:
+                    raise self_err_504
+                return fake_ok
+
+        self_err_503 = self._make_fake_api_error(503, "UNAVAILABLE", "Service overloaded")
+        self_err_504 = self._make_fake_api_error(504, "DEADLINE_EXCEEDED", "Deadline expired")
+        fake_ok = self._make_fake_response(valid_payload, model_version="gemini-3.6-flash")
+
+        class FakeClient:
+            def __init__(self, api_key: str, http_options: Any = None) -> None:
+                self.models = FakeModels()
+                self.http_options = http_options
+
+        with (
+            patch.object(gemini_cv_service.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
+            patch.object(gemini_cv_service.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
+            patch.object(gemini_cv_service.settings, "GEMINI_FALLBACK_MODELS", ""),
+            patch.object(gemini_cv_service.settings, "GEMINI_MAX_RETRIES", 2),
+            patch.object(gemini_cv_service.settings, "GEMINI_TIMEOUT_SECONDS", 15.0),
+            patch("google.genai.Client", FakeClient),
+            patch("app.services.gemini_cv_service.time.sleep") as mock_sleep,
+        ):
+            analysis, model_used = gemini_cv_service.analyze_cv_text_with_gemini("Skills: Python")
+
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(mock_sleep.call_count, 2)
+        self.assertEqual(model_used, "gemini-3.6-flash")
+        self.assertEqual([s.name for s in analysis.skills], ["Python"])
+
+        # Also test 429 rate-limit retry succeeds on attempt 2
+        calls.clear()
+        err_429 = self._make_fake_api_error(429, "RESOURCE_EXHAUSTED", "Quota exceeded")
+
+        class FakeModels429:
+            def generate_content(self, model: str, contents: str, config: Any) -> Any:
+                calls.append(model)
+                if len(calls) == 1:
+                    raise err_429
+                return fake_ok
+
+        class FakeClient429:
+            def __init__(self, api_key: str, http_options: Any = None) -> None:
+                self.models = FakeModels429()
+
+        with (
+            patch.object(gemini_cv_service.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
+            patch.object(gemini_cv_service.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
+            patch.object(gemini_cv_service.settings, "GEMINI_FALLBACK_MODELS", ""),
+            patch.object(gemini_cv_service.settings, "GEMINI_MAX_RETRIES", 2),
+            patch("google.genai.Client", FakeClient429),
+            patch("app.services.gemini_cv_service.time.sleep") as mock_sleep2,
+        ):
+            analysis2, _ = gemini_cv_service.analyze_cv_text_with_gemini("Skills: Python")
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(mock_sleep2.call_count, 1)
+        self.assertEqual([s.name for s in analysis2.skills], ["Python"])
+
+    def test_gemini_permanent_errors_do_not_retry(self) -> None:
+        from app.services import gemini_cv_service
+
+        for code, expected_err_code in (
+            (400, "GEMINI_INVALID_REQUEST"),
+            (401, "GEMINI_AUTH_ERROR"),
+            (403, "GEMINI_AUTH_ERROR"),
+            (404, "GEMINI_MODEL_NOT_FOUND"),
+        ):
+            attempts = 0
+            err = self._make_fake_api_error(code, "ERROR", f"Permanent {code}")
+
+            class FakeModelsPerm:
+                def generate_content(self, model: str, contents: str, config: Any) -> Any:
+                    nonlocal attempts
+                    attempts += 1
+                    raise err
+
+            class FakeClientPerm:
+                def __init__(self, api_key: str, http_options: Any = None) -> None:
+                    self.models = FakeModelsPerm()
+
+            with (
+                patch.object(gemini_cv_service.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
+                patch.object(gemini_cv_service.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
+                patch.object(gemini_cv_service.settings, "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite"),
+                patch.object(gemini_cv_service.settings, "GEMINI_MAX_RETRIES", 2),
+                patch("google.genai.Client", FakeClientPerm),
+                patch("app.services.gemini_cv_service.time.sleep") as mock_sleep,
+            ):
+                with self.assertRaises(AppError) as ctx:
+                    gemini_cv_service.analyze_cv_text_with_gemini("Skills: Python")
+
+            self.assertEqual(attempts, 1, f"Expected no retry for HTTP {code}")
+            self.assertEqual(mock_sleep.call_count, 0)
+            self.assertEqual(ctx.exception.code, expected_err_code)
+
+    def test_gemini_exhausted_timeout_writes_single_failed_extraction_and_uses_fallback(self) -> None:
+        from app.services import gemini_cv_service
+
+        cv_path = "users/stu-alice/documents/uuid-alice.pdf"
+        self.db.student_profiles["stu-alice"] = {
+            "user_id": "stu-alice",
+            "cv_storage_path": cv_path,
+            "cv_filename": "alice.pdf",
+        }
+        app.dependency_overrides[get_storage_service] = lambda: FakeCVStorage(
+            {cv_path: b"%PDF-1.7"}
+        )
+        app.dependency_overrides[get_current_user] = lambda: self.alice
+
+        # Case A: Exhausted retries with no fallback -> 504, 1 failed DB row, 0 skills
+        attempts = 0
+        err_504 = self._make_fake_api_error(504, "DEADLINE_EXCEEDED", "Deadline expired")
+
+        class FakeModelsTimeout:
+            def generate_content(self, model: str, contents: str, config: Any) -> Any:
+                nonlocal attempts
+                attempts += 1
+                raise err_504
+
+        class FakeClientTimeout:
+            def __init__(self, api_key: str, http_options: Any = None) -> None:
+                self.models = FakeModelsTimeout()
+
+        with (
+            patch(
+                "app.services.student_skills_service.extract_cv_text",
+                return_value=("Skills: Python, React " * 5, 100),
+            ),
+            patch.object(gemini_cv_service.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
+            patch.object(gemini_cv_service.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
+            patch.object(gemini_cv_service.settings, "GEMINI_FALLBACK_MODELS", ""),
+            patch.object(gemini_cv_service.settings, "GEMINI_MAX_RETRIES", 2),
+            patch("google.genai.Client", FakeClientTimeout),
+            patch("app.services.gemini_cv_service.time.sleep"),
+        ):
+            resp = self.client.post("/api/v1/student/cv/analyze")
+
+        self.assertEqual(resp.status_code, 504)
+        self.assertEqual(resp.json()["error"]["code"], "GEMINI_TIMEOUT")
+        self.assertEqual(attempts, 3)
+        self.assertEqual(len(self.db.cv_extractions), 1)
+        self.assertEqual(self.db.cv_extractions[0]["status"], "failed")
+        self.assertEqual(len(self.db.student_skills), 0)
+
+        # Case B: Primary times out, configured fallback succeeds with no duplicate skills
+        seen_models: List[str] = []
+        valid_payload = json.dumps(
+            {
+                "skills": [
+                    {"name": "Python", "category": "Programming Languages", "evidence": "Built APIs"}
+                ],
+                "education": [],
+                "projects": [],
+                "certifications": [],
+                "experience": [],
+            }
+        )
+        ok_resp = self._make_fake_response(valid_payload, model_version="gemini-3.5-flash-lite")
+
+        class FakeModelsFallback:
+            def generate_content(self, model: str, contents: str, config: Any) -> Any:
+                seen_models.append(model)
+                if model == "gemini-3.6-flash":
+                    raise err_504
+                return ok_resp
+
+        class FakeClientFallback:
+            def __init__(self, api_key: str, http_options: Any = None) -> None:
+                self.models = FakeModelsFallback()
+
+        with (
+            patch.object(gemini_cv_service.settings, "GEMINI_API_KEY", "fake-test-key-123456"),
+            patch.object(gemini_cv_service.settings, "GEMINI_MODEL", "gemini-3.6-flash"),
+            patch.object(gemini_cv_service.settings, "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite"),
+            patch.object(gemini_cv_service.settings, "GEMINI_MAX_RETRIES", 1),
+            patch("google.genai.Client", FakeClientFallback),
+            patch("app.services.gemini_cv_service.time.sleep"),
+        ):
+            analysis, model_used = gemini_cv_service.analyze_cv_text_with_gemini("Skills: Python")
+
+        self.assertEqual(seen_models, ["gemini-3.6-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"])
+        self.assertEqual(model_used, "gemini-3.5-flash-lite")
+        self.assertEqual([s.name for s in analysis.skills], ["Python"])
+
 
 if __name__ == "__main__":
     unittest.main()
