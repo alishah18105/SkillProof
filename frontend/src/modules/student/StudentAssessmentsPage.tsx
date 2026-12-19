@@ -1,45 +1,110 @@
-import { ClipboardCheck } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { Badge } from "@/components/ui/badge";
+import { AssessmentHistoryList } from "@/modules/student/components/AssessmentHistoryList";
+import { SelfAssessmentSetupCard } from "@/modules/student/components/SelfAssessmentSetupCard";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  createSelfAssessment,
+  listSelfAssessments,
+} from "@/services/assessmentService";
+import { getStudentSkills } from "@/services/skillsService";
+import type {
+  AssessmentSummaryItem,
+  CreateSelfAssessmentPayload,
+} from "@/types/assessment";
+import type { StudentSkillItem } from "@/types/skills";
+
+const DEFAULT_COUNTS = [10, 15, 25, 30];
 
 export function StudentAssessmentsPage() {
+  const navigate = useNavigate();
+
+  const [confirmedSkills, setConfirmedSkills] = useState<StudentSkillItem[]>([]);
+  const [history, setHistory] = useState<AssessmentSummaryItem[]>([]);
+  const [allowedCounts, setAllowedCounts] = useState<number[]>(DEFAULT_COUNTS);
+  const [defaultCount, setDefaultCount] = useState<number>(15);
+  const [maxSkills, setMaxSkills] = useState<number>(5);
+
+  const [loadingSkills, setLoadingSkills] = useState(true);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    setLoadingSkills(true);
+    setLoadingHistory(true);
+    try {
+      const skillsData = await getStudentSkills();
+      setConfirmedSkills(skillsData.confirmed_skills);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Could not load your confirmed skills."
+      );
+    } finally {
+      setLoadingSkills(false);
+    }
+
+    try {
+      const historyData = await listSelfAssessments();
+      setHistory(historyData.assessments);
+      if (historyData.allowed_question_counts.length > 0) {
+        setAllowedCounts(historyData.allowed_question_counts);
+      }
+      setDefaultCount(historyData.default_question_count || 15);
+      setMaxSkills(historyData.max_selected_skills || 5);
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Could not load your assessment history."
+      );
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  async function handleStartAssessment(payload: CreateSelfAssessmentPayload) {
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const session = await createSelfAssessment(payload);
+      toast.success("Assessment ready! Take your time — answers save automatically.");
+      navigate(`/student/assessments/${session.assessment.id}/take`);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Could not generate your assessment. Please try again.";
+      setCreateError(msg);
+      toast.error(msg);
+    } finally {
+      setCreating(false);
+    }
+  }
+
   return (
     <PortalShell
       portal="student"
-      pageTitle="Assessments"
-      pageDescription="View assigned skill assessments, active sessions, and verified results."
+      pageTitle="Skill Self-Assessment"
+      pageDescription="Practice with AI-generated MCQs from your confirmed skills and track your progress."
     >
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
-          <div>
-            <CardTitle>Skill Assessments</CardTitle>
-            <CardDescription>
-              Powered by the AI &amp; Assessment Engine module (upcoming phase).
-            </CardDescription>
-          </div>
-          <Badge variant="student">Phase 2 Module</Badge>
-        </CardHeader>
-        <CardContent>
-          <div className="flex flex-col items-center justify-center rounded-lg border border-dashed bg-muted/30 px-6 py-14 text-center">
-            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-student-soft text-student">
-              <ClipboardCheck className="h-6 w-6" />
-            </div>
-            <h3 className="text-sm font-semibold">No assessments assigned yet</h3>
-            <p className="mt-1 max-w-md text-xs text-muted-foreground">
-              Once HR teams publish roles and the Gemini assessment engine is
-              integrated, your skill challenges and verified score reports will appear
-              here.
-            </p>
-          </div>
-        </CardContent>
-      </Card>
+      <SelfAssessmentSetupCard
+        confirmedSkills={confirmedSkills}
+        allowedQuestionCounts={allowedCounts}
+        defaultQuestionCount={defaultCount}
+        maxSelectedSkills={maxSkills}
+        loadingSkills={loadingSkills}
+        creating={creating}
+        error={createError}
+        onStart={handleStartAssessment}
+      />
+
+      <AssessmentHistoryList items={history} loading={loadingHistory} />
     </PortalShell>
   );
 }

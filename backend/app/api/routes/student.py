@@ -22,6 +22,7 @@ from app.schemas.student import (
     StudentCVResponse,
     StudentCVUploadResponse,
 )
+from app.services.assessment_service import list_self_assessments
 from app.services.job_service import (
     get_published_job_for_student,
     list_published_jobs_for_students,
@@ -92,6 +93,21 @@ async def get_student_dashboard_summary(
         )
 
     latest = skills_data.latest_extraction
+    try:
+        sa_history = await list_self_assessments(db, current_user.id)
+        completed_sa = [
+            a for a in sa_history.assessments if a.status in ("submitted", "evaluated")
+        ]
+        in_progress_sa = [
+            a for a in sa_history.assessments if a.status == "in_progress"
+        ]
+        latest_sa = sa_history.assessments[0] if sa_history.assessments else None
+    except Exception:
+        # Keep dashboard summary resilient if Phase 2 migration is not yet applied
+        completed_sa = []
+        in_progress_sa = []
+        latest_sa = None
+
     return {
         "user": {
             "id": current_user.id,
@@ -99,12 +115,28 @@ async def get_student_dashboard_summary(
             "role": current_user.role,
         },
         "stats": {
-            "completed_assessments": 0,
-            "pending_assessments": 0,
-            "verified_skills": 0,  # Assessment-verified only (never CV/confirmed!)
+            "completed_assessments": len(completed_sa),
+            "pending_assessments": len(in_progress_sa),
+            "verified_skills": 0,  # Assessment-verified only (never CV/confirmed/self-assessment!)
             "confirmed_skills": confirmed_count,
             "available_jobs": len(jobs_resp.jobs),
             "cv_uploaded": cv_uploaded,
+        },
+        "self_assessments": {
+            "completed": len(completed_sa),
+            "in_progress": len(in_progress_sa),
+            "latest": (
+                {
+                    "id": latest_sa.id,
+                    "title": latest_sa.title,
+                    "status": latest_sa.status,
+                    "overall_score": latest_sa.overall_score,
+                    "question_count": latest_sa.question_count,
+                    "created_at": latest_sa.created_at.isoformat() if latest_sa.created_at else None,
+                }
+                if latest_sa
+                else None
+            ),
         },
         "cv": {
             "uploaded": cv_uploaded,

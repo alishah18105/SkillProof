@@ -413,24 +413,75 @@ export function StudentDashboardPage() {
         </Card>
 
         <Card>
-          <CardHeader>
-            <CardTitle>Upcoming Assessments</CardTitle>
-            <CardDescription>
-              Assessments assigned to you will appear here along with deadlines and
-              completed results.
-            </CardDescription>
+          <CardHeader className="flex flex-row items-start justify-between gap-2">
+            <div>
+              <CardTitle>Skill Self-Assessments</CardTitle>
+              <CardDescription className="mt-1">
+                Practice your confirmed skills and track improvement across attempts.
+                Self-assessments do not mark skills as professionally verified.
+              </CardDescription>
+            </div>
+            <Button asChild variant="outline" size="sm">
+              <Link to="/student/assessments">Open</Link>
+            </Button>
           </CardHeader>
           <CardContent>
-            <div className="flex flex-col items-center justify-center rounded-md border border-dashed bg-muted/30 px-4 py-8 text-center">
-              <ClipboardCheck className="mb-2 h-6 w-6 text-muted-foreground" />
-              <p className="text-sm font-medium text-foreground">
-                No assessments assigned yet
-              </p>
-              <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-                Keep your CV and confirmed skills up to date so you&apos;re ready when
-                assessments open.
-              </p>
-            </div>
+            {summary?.self_assessments?.latest ? (
+              <div className="space-y-3 rounded-md border bg-muted/20 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-foreground">
+                      {summary.self_assessments.latest.title}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {summary.self_assessments.completed} completed •{" "}
+                      {summary.self_assessments.in_progress} in progress
+                    </p>
+                  </div>
+                  {summary.self_assessments.latest.status === "in_progress" ? (
+                    <Badge variant="student">In Progress</Badge>
+                  ) : summary.self_assessments.latest.overall_score !== null ? (
+                    <Badge variant="secondary">
+                      {summary.self_assessments.latest.overall_score.toFixed(0)}% (Self-Assessed)
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline">{summary.self_assessments.latest.status}</Badge>
+                  )}
+                </div>
+                <Button asChild variant="student" size="sm">
+                  <Link
+                    to={
+                      summary.self_assessments.latest.status === "in_progress"
+                        ? `/student/assessments/${summary.self_assessments.latest.id}/take`
+                        : summary.self_assessments.latest.overall_score !== null
+                          ? `/student/assessments/${summary.self_assessments.latest.id}/result`
+                          : "/student/assessments"
+                    }
+                  >
+                    {summary.self_assessments.latest.status === "in_progress"
+                      ? "Resume Assessment"
+                      : "View Latest Report"}
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </Button>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center rounded-md border border-dashed bg-muted/30 px-4 py-8 text-center">
+                <ClipboardCheck className="mb-2 h-6 w-6 text-muted-foreground" />
+                <p className="text-sm font-medium text-foreground">
+                  No self-assessments taken yet
+                </p>
+                <p className="mt-1 max-w-sm text-xs text-muted-foreground">
+                  Select up to 5 confirmed skills to practice with AI-generated MCQs.
+                </p>
+                <Button asChild variant="student" size="sm" className="mt-4">
+                  <Link to="/student/assessments">
+                    Start Self-Assessment
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </Button>
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>

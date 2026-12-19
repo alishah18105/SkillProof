@@ -137,6 +137,37 @@ class SupabaseClient:
     ) -> List[Dict[str, Any]]:
         return await self._request("DELETE", table, params=filters) or []
 
+    async def rpc(self, fn_name: str, params: Dict[str, Any]) -> Any:
+        """Invoke a PostgreSQL RPC function via PostgREST."""
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            response = await client.post(
+                f"{self._base_url}/rpc/{fn_name}",
+                headers=self._headers,
+                json=params,
+            )
+
+        if response.status_code >= 400:
+            logger.error(
+                "Supabase RPC %s failed (%s): %s",
+                fn_name,
+                response.status_code,
+                response.text[:500],
+            )
+            raise AppError(
+                message="Database operation failed.",
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                code="DATABASE_RPC_ERROR",
+                details=(
+                    {"status": response.status_code, "detail": response.text[:300]}
+                    if settings.DEBUG
+                    else {}
+                ),
+            )
+
+        if not response.text:
+            return None
+        return response.json()
+
     async def health_check(self) -> bool:
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
