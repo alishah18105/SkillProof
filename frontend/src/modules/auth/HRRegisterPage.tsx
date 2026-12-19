@@ -14,7 +14,13 @@ import { GoogleIcon } from "@/modules/auth/GoogleIcon";
 
 export function HRRegisterPage() {
   const navigate = useNavigate();
-  const { registerHRWithEmail, registerHRWithGoogle, isConfigured } = useAuth();
+  const {
+    registerHRWithEmail,
+    registerHRWithGoogle,
+    isConfigured,
+    authError,
+    clearAuthError,
+  } = useAuth();
 
   const [fullName, setFullName] = useState("");
   const [companyName, setCompanyName] = useState("");
@@ -69,17 +75,22 @@ export function HRRegisterPage() {
 
   async function handleGoogleRegister() {
     setError(null);
+    clearAuthError();
     if (companyName.trim().length < 2) {
       setError("Enter your company name before continuing with Google.");
       return;
     }
     setGoogleLoading(true);
     try {
-      await registerHRWithGoogle({
+      const userProfile = await registerHRWithGoogle({
         companyName,
         jobTitle,
         inviteCode,
       });
+      if (!userProfile) {
+        toast.info("Popup blocked. Redirecting to Google sign-in…");
+        return;
+      }
       toast.success("HR account verified with Google!");
       navigate("/hr/dashboard", { replace: true });
     } catch (err) {
@@ -108,11 +119,11 @@ export function HRRegisterPage() {
             </AlertDescription>
           </Alert>
 
-          {error && (
+          {(error || authError) && (
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
               <AlertTitle>Verification failed</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription>{error || authError}</AlertDescription>
             </Alert>
           )}
 

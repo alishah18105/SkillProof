@@ -14,8 +14,13 @@ import { GoogleIcon } from "@/modules/auth/GoogleIcon";
 
 export function StudentRegisterPage() {
   const navigate = useNavigate();
-  const { registerStudentWithEmail, registerStudentWithGoogle, isConfigured } =
-    useAuth();
+  const {
+    registerStudentWithEmail,
+    registerStudentWithGoogle,
+    isConfigured,
+    authError,
+    clearAuthError,
+  } = useAuth();
 
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
@@ -58,9 +63,14 @@ export function StudentRegisterPage() {
 
   async function handleGoogleRegister() {
     setError(null);
+    clearAuthError();
     setGoogleLoading(true);
     try {
-      await registerStudentWithGoogle();
+      const userProfile = await registerStudentWithGoogle();
+      if (!userProfile) {
+        toast.info("Popup blocked. Redirecting to Google sign-in…");
+        return;
+      }
       toast.success("Signed up with Google successfully!");
       navigate("/student/dashboard", { replace: true });
     } catch (err) {
@@ -80,11 +90,11 @@ export function StudentRegisterPage() {
     >
       <Card>
         <CardContent className="space-y-5 pt-6">
-          {error && (
+          {(error || authError) && (
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
               <AlertTitle>Registration error</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription>{error || authError}</AlertDescription>
             </Alert>
           )}
 
