@@ -6,7 +6,13 @@ import {
   ReCaptchaEnterpriseProvider,
   type AppCheck,
 } from "firebase/app-check";
-import { getAuth, GoogleAuthProvider, type Auth } from "firebase/auth";
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+  type Auth,
+} from "firebase/auth";
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -32,6 +38,13 @@ let appCheckInstance: AppCheck | null = null;
 if (isFirebaseConfigured) {
   appInstance = initializeApp(firebaseConfig);
   authInstance = getAuth(appInstance);
+
+  // Explicitly persist auth state across reloads and OAuth redirects.
+  if (typeof window !== "undefined") {
+    setPersistence(authInstance, browserLocalPersistence).catch((err) => {
+      console.warn("[SkillProof Auth] Could not set browserLocalPersistence:", err?.code || err?.message);
+    });
+  }
 
   // Optional App Check with Google reCAPTCHA Enterprise (activated once site key is set)
   const recaptchaSiteKey = import.meta.env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY?.trim();
