@@ -20,6 +20,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
+import { formatRecruitmentStatus } from "@/lib/recruitmentStatus";
 import { applyForStudentJob } from "@/services/jobAssessmentService";
 import { getStudentPublishedJob } from "@/services/jobService";
 import type { StudentJob } from "@/types/job";
@@ -349,7 +350,7 @@ export function StudentJobDetailModal({
         <div className="flex flex-col-reverse gap-2 border-t bg-muted/20 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs text-muted-foreground">
             {job?.has_applied
-              ? `Application status: ${String(job.applicant_status || "applied").replace(/_/g, " ")}`
+              ? `Application status: ${formatRecruitmentStatus(job.applicant_status)}`
               : loading && job
                 ? "Refreshing availability…"
                 : "Your saved CV from Profile & CV will be attached automatically."}

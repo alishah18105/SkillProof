@@ -318,16 +318,30 @@ async def get_hr_dashboard_stats(db: SupabaseClient, hr_user_id: str) -> Dict[st
     assessments_completed = 0
     shortlisted = 0
     if job_ids:
+        in_jobs = f"in.({','.join(job_ids)})"
         applicants = await db.select_many(
             "applicants",
-            filters={"job_id": f"in.({','.join(job_ids)})"},
+            filters={"job_id": in_jobs},
             columns="status",
         )
         total_applicants = len(applicants)
-        assessments_completed = sum(
-            1 for a in applicants if a.get("status") == "assessment_completed"
-        )
         shortlisted = sum(1 for a in applicants if a.get("status") == "shortlisted")
+        try:
+            ass_rows = await db.select_many(
+                "assessments",
+                filters={
+                    "job_id": in_jobs,
+                    "assessment_type": "eq.job_assigned",
+                },
+                columns="status",
+            )
+            assessments_completed = sum(
+                1 for ar in ass_rows if ar.get("status") in ("submitted", "evaluated")
+            )
+        except Exception:
+            assessments_completed = sum(
+                1 for a in applicants if a.get("status") == "assessment_completed"
+            )
 
     return {
         "active_jobs": active_jobs,
@@ -825,11 +839,18 @@ async def _fetch_student_applicant_map(
             a_status_map = {str(ar["id"]): str(ar.get("status") or "") for ar in a_rows}
         except Exception:
             pass
+    legacy_map = {
+        "assessment_invited": "applied",
+        "assessment_completed": "applied",
+        "interview_invited": "interview_scheduled",
+        "screening": "under_review",
+    }
     out: Dict[str, Dict[str, Any]] = {}
     for r in app_rows:
         aid = str(r["assessment_id"]) if r.get("assessment_id") else None
+        raw_st = str(r.get("status") or "applied")
         out[str(r["job_id"])] = {
-            "status": r.get("status"),
+            "status": legacy_map.get(raw_st, raw_st),
             "assessment_id": aid,
             "assessment_status": a_status_map.get(aid) if aid else None,
         }

@@ -7,12 +7,19 @@ export type IntegrityEventType =
   | "window_blur"
   | "fullscreen_exit"
   | "fullscreen_entered";
+export type AssessmentState = "pending" | "completed";
 export type HRRecruitmentStatus =
+  | "applied"
   | "under_review"
+  | "review_completed"
   | "shortlisted"
-  | "interview_invited"
+  | "interview_scheduled"
+  | "interview_completed"
+  | "offer_extended"
+  | "hired"
   | "rejected"
-  | "hired";
+  | "withdrawn"
+  | "application_closed";
 export type ApplicantSortBy = "applied_desc" | "score_desc" | "score_asc" | "name_asc";
 
 export interface TemplateOptionItem {
@@ -148,7 +155,8 @@ export interface HRApplicantSummary {
   status: string;
   assessment_required: boolean;
   assessment_id: string | null;
-  assessment_status: string | null;
+  assessment_status: AssessmentState | null;
+  assessment_in_progress?: boolean;
   marks_obtained: number | null;
   total_marks: number | null;
   overall_score: number | null;
@@ -169,7 +177,37 @@ export interface HRApplicantsListResponse {
   applicants: HRApplicantSummary[];
   total: number;
   counts_by_status: Record<string, number>;
+  counts_by_assessment: Record<string, number>;
   jobs: HRApplicantJobOption[];
+}
+
+export interface StudentApplicationItem {
+  applicant_id: string;
+  job_id: string;
+  job_title: string;
+  company_name: string | null;
+  applied_at: string | null;
+  updated_at: string | null;
+  assessment_required: boolean;
+  assessment_id: string | null;
+  assessment_status: AssessmentState | null;
+  assessment_in_progress: boolean;
+  marks_obtained: number | null;
+  total_marks: number | null;
+  overall_score: number | null;
+  result_band: ResultBand | null;
+  auto_submitted: boolean;
+  submitted_at: string | null;
+  application_status: HRRecruitmentStatus;
+  status_label: string;
+  status_description: string;
+  timeline_stage: number;
+  is_terminal: boolean;
+}
+
+export interface StudentApplicationsListResponse {
+  applications: StudentApplicationItem[];
+  total: number;
 }
 
 export interface HRIntegrityEvent {

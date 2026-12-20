@@ -3,6 +3,7 @@ import { Link, NavLink, useNavigate } from "react-router-dom";
 import {
   Briefcase,
   ClipboardCheck,
+  FileText,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -39,6 +40,7 @@ const PORTAL_NAV: Record<UserRole, NavItem[]> = {
   student: [
     { label: "Dashboard", to: "/student/dashboard", icon: LayoutDashboard },
     { label: "Explore Jobs", to: "/student/jobs", icon: Briefcase },
+    { label: "My Applications", to: "/student/applications", icon: FileText },
     { label: "Skill Assessment", to: "/student/assessments", icon: ClipboardCheck },
     { label: "Profile & CV", to: "/student/profile", icon: UserCircle },
   ],
