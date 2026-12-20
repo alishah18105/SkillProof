@@ -31,6 +31,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import {
+  ASSESSMENT_STATE_BADGE,
+  RECRUITMENT_STATUS_OPTIONS,
+  formatRecruitmentStatus,
+  getRecruitmentStatusMeta,
+  normalizeRecruitmentStatus,
+} from "@/lib/recruitmentStatus";
+import {
   compareHRApplicants,
   getHRApplicantDetail,
   listHRApplicants,
@@ -44,14 +51,6 @@ import type {
   HRRecruitmentStatus,
   ResultBand,
 } from "@/types/jobAssessment";
-
-const STATUS_OPTIONS: { value: HRRecruitmentStatus; label: string }[] = [
-  { value: "under_review", label: "Under Review" },
-  { value: "shortlisted", label: "Shortlisted" },
-  { value: "interview_invited", label: "Interview Invited" },
-  { value: "rejected", label: "Rejected" },
-  { value: "hired", label: "Hired" },
-];
 
 const BAND_BADGE: Record<ResultBand, { label: string; className: string }> = {
   PASS: {
@@ -68,14 +67,11 @@ const BAND_BADGE: Record<ResultBand, { label: string; className: string }> = {
   },
 };
 
-function formatStatus(st: string): string {
-  return st.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
 export function HRApplicantsPage() {
   const [applicants, setApplicants] = useState<HRApplicantSummary[]>([]);
   const [jobs, setJobs] = useState<HRApplicantJobOption[]>([]);
   const [countsByStatus, setCountsByStatus] = useState<Record<string, number>>({});
+  const [countsByAssessment, setCountsByAssessment] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -91,7 +87,7 @@ export function HRApplicantsPage() {
 
   const [detailLoading, setDetailLoading] = useState(false);
   const [detail, setDetail] = useState<HRApplicantDetail | null>(null);
-  const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [updatingIds, setUpdatingIds] = useState<Set<string>>(() => new Set());
 
   const loadApplicants = useCallback(async () => {
     setLoading(true);
@@ -107,6 +103,7 @@ export function HRApplicantsPage() {
       setApplicants(data.applicants);
       setJobs(data.jobs);
       setCountsByStatus(data.counts_by_status);
+      setCountsByAssessment(data.counts_by_assessment || {});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load applicants.");
     } finally {
@@ -156,18 +153,36 @@ export function HRApplicantsPage() {
   }
 
   async function handleStatusChange(applicantId: string, newStatus: HRRecruitmentStatus) {
-    setUpdatingStatus(true);
+    if (updatingIds.has(applicantId)) return;
+    setUpdatingIds((prev) => {
+      const next = new Set(prev);
+      next.add(applicantId);
+      return next;
+    });
     try {
-      await updateHRApplicantStatus(applicantId, newStatus);
-      toast.success(`Candidate status updated to ${formatStatus(newStatus)}.`);
+      const res = await updateHRApplicantStatus(applicantId, newStatus);
+      toast.success(`Application status updated to ${formatRecruitmentStatus(newStatus)}.`);
+      setApplicants((prev) =>
+        prev.map((row) =>
+          row.applicant_id === applicantId
+            ? { ...row, status: res.status, updated_by_hr_at: res.updated_by_hr_at }
+            : row
+        )
+      );
       setDetail((prev) =>
-        prev && prev.applicant_id === applicantId ? { ...prev, status: newStatus } : prev
+        prev && prev.applicant_id === applicantId
+          ? { ...prev, status: res.status, updated_by_hr_at: res.updated_by_hr_at }
+          : prev
       );
       await loadApplicants();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not update candidate status.");
     } finally {
-      setUpdatingStatus(false);
+      setUpdatingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(applicantId);
+        return next;
+      });
     }
   }
 
@@ -221,7 +236,7 @@ export function HRApplicantsPage() {
           <CardHeader className="pb-2">
             <CardDescription>Assessment Completed</CardDescription>
             <CardTitle className="text-2xl">
-              {countsByStatus["assessment_completed"] || 0}
+              {countsByAssessment["completed"] || 0}
             </CardTitle>
           </CardHeader>
         </Card>
@@ -233,9 +248,9 @@ export function HRApplicantsPage() {
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Interview Invited</CardDescription>
+            <CardDescription>Interview Scheduled</CardDescription>
             <CardTitle className="text-2xl">
-              {countsByStatus["interview_invited"] || 0}
+              {countsByStatus["interview_scheduled"] || 0}
             </CardTitle>
           </CardHeader>
         </Card>
@@ -275,18 +290,21 @@ export function HRApplicantsPage() {
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                aria-label="Filter by recruitment status"
+                aria-label="Filter by application or assessment status"
                 className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
               >
                 <option value="all">All Statuses</option>
-                <option value="applied">Applied</option>
-                <option value="assessment_invited">Assessment Pending</option>
-                <option value="assessment_completed">Assessment Completed</option>
-                {STATUS_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
+                <optgroup label="Application Status">
+                  {RECRUITMENT_STATUS_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Assessment Status">
+                  <option value="assessment_pending">Assessment Pending</option>
+                  <option value="assessment_completed">Assessment Completed</option>
+                </optgroup>
               </select>
             </div>
 
@@ -358,8 +376,7 @@ export function HRApplicantsPage() {
                   <th className="px-4 py-3">Candidate</th>
                   <th className="px-4 py-3">Job</th>
                   <th className="px-4 py-3">Assessment</th>
-                  <th className="px-4 py-3">Advisory Signals</th>
-                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Application Status</th>
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
@@ -367,6 +384,9 @@ export function HRApplicantsPage() {
                 {applicants.map((a) => {
                   const band = a.result_band ? BAND_BADGE[a.result_band] : null;
                   const checked = selectedIds.includes(a.applicant_id);
+                  const rowStatus = normalizeRecruitmentStatus(a.status);
+                  const isRowUpdating = updatingIds.has(a.applicant_id);
+                  const statusMeta = getRecruitmentStatusMeta(rowStatus);
                   return (
                     <tr key={a.applicant_id} className="hover:bg-muted/30">
                       <td className="px-4 py-3">
@@ -384,8 +404,13 @@ export function HRApplicantsPage() {
                       </td>
                       <td className="px-4 py-3 text-xs">{a.job_title}</td>
                       <td className="px-4 py-3">
-                        {a.overall_score !== null && a.marks_obtained !== null ? (
+                        {a.assessment_status === "completed" &&
+                        a.overall_score !== null &&
+                        a.marks_obtained !== null ? (
                           <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="outline" className={ASSESSMENT_STATE_BADGE.completed.className}>
+                              Completed
+                            </Badge>
                             <span className="font-semibold">
                               {a.marks_obtained}/{a.total_marks || 30} ({Math.round(a.overall_score)}%)
                             </span>
@@ -400,28 +425,49 @@ export function HRApplicantsPage() {
                               </Badge>
                             )}
                           </div>
-                        ) : a.assessment_required ? (
-                          <Badge variant="secondary">
-                            {a.assessment_status === "in_progress"
-                              ? "In Progress"
-                              : "Assessment Pending"}
-                          </Badge>
+                        ) : a.assessment_status === "pending" ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="outline" className={ASSESSMENT_STATE_BADGE.pending.className}>
+                              Pending
+                            </Badge>
+                            {a.assessment_in_progress && (
+                              <Badge variant="secondary" className="text-[10px]">
+                                In Progress
+                              </Badge>
+                            )}
+                          </div>
                         ) : (
                           <span className="text-xs text-muted-foreground">Not required</span>
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        {a.integrity_event_count > 0 ? (
-                          <Badge variant="outline" className="gap-1 text-xs">
-                            <ShieldAlert className="h-3 w-3 text-amber-600" />
-                            {a.integrity_event_count} advisory
-                          </Badge>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <Badge variant="outline">{formatStatus(a.status)}</Badge>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={rowStatus}
+                            disabled={isRowUpdating}
+                            aria-label={`Application status for ${a.student_name}`}
+                            onChange={(e) => {
+                              const nextVal = e.target.value as HRRecruitmentStatus;
+                              if (nextVal && nextVal !== rowStatus) {
+                                void handleStatusChange(a.applicant_id, nextVal);
+                              }
+                            }}
+                            className={`flex h-9 min-w-[180px] rounded-md border bg-background px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${statusMeta.badgeClassName}`}
+                          >
+                            {RECRUITMENT_STATUS_OPTIONS.map((o) => (
+                              <option
+                                key={o.value}
+                                value={o.value}
+                                className="bg-background text-foreground"
+                              >
+                                {o.label}
+                              </option>
+                            ))}
+                          </select>
+                          {isRowUpdating && (
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right">
                         <Button
@@ -431,7 +477,7 @@ export function HRApplicantsPage() {
                           onClick={() => void openDetail(a.applicant_id)}
                         >
                           <Eye className="h-3.5 w-3.5" />
-                          Review
+                          View Details
                         </Button>
                       </td>
                     </tr>
@@ -491,35 +537,26 @@ export function HRApplicantsPage() {
                   {/* Decision + CV bar */}
                   <div className="grid gap-3 rounded-lg border bg-muted/30 p-4 sm:grid-cols-2">
                     <div className="space-y-1.5">
-                      <Label className="text-xs">Recruitment Decision (HR Controlled)</Label>
+                      <Label className="text-xs">Application Status (HR Controlled)</Label>
                       <select
-                        value={
-                          STATUS_OPTIONS.some((o) => o.value === detail.status)
-                            ? detail.status
-                            : ""
-                        }
-                        disabled={updatingStatus}
+                        value={normalizeRecruitmentStatus(detail.status)}
+                        disabled={updatingIds.has(detail.applicant_id)}
                         onChange={(e) => {
-                          if (e.target.value) {
-                            void handleStatusChange(
-                              detail.applicant_id,
-                              e.target.value as HRRecruitmentStatus
-                            );
+                          const nextVal = e.target.value as HRRecruitmentStatus;
+                          if (nextVal && nextVal !== normalizeRecruitmentStatus(detail.status)) {
+                            void handleStatusChange(detail.applicant_id, nextVal);
                           }
                         }}
-                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        {!STATUS_OPTIONS.some((o) => o.value === detail.status) && (
-                          <option value="">{formatStatus(detail.status)}</option>
-                        )}
-                        {STATUS_OPTIONS.map((o) => (
+                        {RECRUITMENT_STATUS_OPTIONS.map((o) => (
                           <option key={o.value} value={o.value}>
                             {o.label}
                           </option>
                         ))}
                       </select>
                       <p className="text-[11px] text-muted-foreground">
-                        Assessment scores never automatically shortlist or reject candidates.
+                        Assessment completion and scores never automatically change application status.
                       </p>
                     </div>
                     <div className="flex flex-col justify-between gap-2">
@@ -683,8 +720,20 @@ export function HRApplicantsPage() {
                     </CardHeader>
                     <CardContent className="space-y-3 text-xs">
                       <div className="flex justify-between">
-                        <span className="text-muted-foreground">Status</span>
-                        <Badge variant="outline">{formatStatus(c.status)}</Badge>
+                        <span className="text-muted-foreground">Application Status</span>
+                        <Badge variant="outline" className={getRecruitmentStatusMeta(c.status).badgeClassName}>
+                          {formatRecruitmentStatus(c.status)}
+                        </Badge>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Assessment</span>
+                        {c.assessment_status ? (
+                          <Badge variant="outline" className={ASSESSMENT_STATE_BADGE[c.assessment_status].className}>
+                            {ASSESSMENT_STATE_BADGE[c.assessment_status].label}
+                          </Badge>
+                        ) : (
+                          <span>Not required</span>
+                        )}
                       </div>
                       <div className="flex justify-between">
                         <span className="text-muted-foreground">Score</span>

@@ -267,9 +267,8 @@ class FakePhase3Supabase:
                 tpl = next((t for t in self.templates.values() if t["job_id"] == job["id"]), None)
                 if not tpl or tpl["status"] not in ("approved", "locked"):
                     raise AppError("db", 502, "DATABASE_RPC_ERROR", rpc_code="ASSESSMENT_NOT_READY")
-                st = "assessment_invited"
-            else:
-                st = "applied"
+            # Phase 4: apply_for_job always initializes recruitment status to 'applied'.
+            st = "applied"
             aid = str(uuid.uuid4())
             self.applicants.append(
                 {
@@ -405,9 +404,7 @@ class FakePhase3Supabase:
                     "evaluated_at": now.isoformat(),
                 }
             )
-            app_row = next((ap for ap in self.applicants if ap["assessment_id"] == a["id"]), None)
-            if app_row and app_row["status"] in ("applied", "assessment_invited"):
-                app_row["status"] = "assessment_completed"
+            # Phase 4: submitting an assessment NEVER alters applicants.status.
             return {"assessment_id": a["id"], "marks_obtained": correct, "total_marks": 30, "result_band": band, "auto_submitted": auto_sub}
 
         raise NotImplementedError(fn_name)
@@ -682,12 +679,16 @@ class Phase3JobAssessmentsTests(unittest.TestCase):
             datetime.now(timezone.utc) - timedelta(seconds=5)
         ).isoformat()
 
-        # HR opens applicants list -> lazy finalize updates BOTH assessment AND applicant status immediately!
+        # HR opens applicants list -> lazy finalize updates assessment to 'completed'
+        # while recruitment status remains strictly HR-controlled ('applied')!
         app.dependency_overrides[get_current_user] = lambda: self.hr_a
         r_list = self.client.get(f"/api/v1/hr/applicants?job_id={job_id}")
         self.assertEqual(r_list.status_code, 200)
-        row = r_list.json()["applicants"][0]
-        self.assertEqual(row["status"], "assessment_completed")
+        list_body = r_list.json()
+        row = list_body["applicants"][0]
+        self.assertEqual(row["status"], "applied")
+        self.assertEqual(row["assessment_status"], "completed")
+        self.assertEqual(list_body["counts_by_assessment"]["completed"], 1)
         self.assertEqual(row["marks_obtained"], 15)
         self.assertEqual(row["overall_score"], 50.0)
         self.assertEqual(row["result_band"], "BORDERLINE")
@@ -884,6 +885,188 @@ class Phase3JobAssessmentsTests(unittest.TestCase):
             len([q for q in self.db.template_questions if q["template_id"] == tpl["id"]]),
             30,
         )
+
+    def test_phase4_recruitment_workflow_and_student_tracking(self) -> None:
+        # Prepare Job A (assessment required) and Job B (no assessment required)
+        job_a = self._create_draft_assessment_job(self.hr_a, title="Backend Engineer")
+        with patch(
+            "app.services.job_assessment_service.generate_job_assessment_mcqs",
+            return_value=(_make_30_questions("P4"), "gemini-3.5-flash-lite"),
+        ):
+            self.client.post(f"/api/v1/hr/jobs/{job_a}/assessment-template/generate")
+        self.client.post(f"/api/v1/hr/jobs/{job_a}/assessment-template/approve")
+        self.client.post(f"/api/v1/hr/jobs/{job_a}/publish")
+
+        job_b = self.client.post(
+            "/api/v1/hr/jobs",
+            json={
+                "title": "Product Analyst",
+                "description": "Analyze product metrics and partner with stakeholders.",
+                "required_skills": ["SQL"],
+                "employment_type": "Full-time",
+                "work_arrangement": "Hybrid",
+                "assessment_required": False,
+                "status": "published",
+            },
+        ).json()["id"]
+
+        # Scenario 1: Student 1 applies to Job A -> status=applied, assessment_status=pending
+        app.dependency_overrides[get_current_user] = lambda: self.stu_1
+        r_apply_a = self.client.post(f"/api/v1/student/jobs/{job_a}/apply")
+        self.assertEqual(r_apply_a.status_code, 201)
+        app_id_a = r_apply_a.json()["applicant_id"]
+        self.assertEqual(r_apply_a.json()["status"], "applied")
+
+        # Student 1 applies to Job B (no assessment) -> assessment_status=None
+        r_apply_b = self.client.post(f"/api/v1/student/jobs/{job_b}/apply")
+        self.assertEqual(r_apply_b.status_code, 201)
+
+        r_my_apps = self.client.get("/api/v1/student/applications")
+        self.assertEqual(r_my_apps.status_code, 200)
+        my_apps = {a["job_id"]: a for a in r_my_apps.json()["applications"]}
+        self.assertEqual(len(my_apps), 2)
+        self.assertEqual(my_apps[job_a]["application_status"], "applied")
+        self.assertEqual(my_apps[job_a]["assessment_status"], "pending")
+        self.assertFalse(my_apps[job_a]["assessment_in_progress"])
+        self.assertEqual(my_apps[job_a]["status_label"], "Applied")
+        self.assertIsNone(my_apps[job_b]["assessment_status"])
+        # Student payload never leaks HR-only fields or answer keys
+        for item in my_apps.values():
+            for forbidden in ("correct_option", "explanation", "question_reviews", "integrity_events", "ai_feedback", "hr_user_id", "student_email"):
+                self.assertNotIn(forbidden, item)
+
+        # Scenario 2: HR sees applied + pending independently
+        app.dependency_overrides[get_current_user] = lambda: self.hr_a
+        r_hr_init = self.client.get(f"/api/v1/hr/applicants?job_id={job_a}").json()
+        self.assertEqual(r_hr_init["applicants"][0]["status"], "applied")
+        self.assertEqual(r_hr_init["applicants"][0]["assessment_status"], "pending")
+        self.assertEqual(r_hr_init["counts_by_assessment"]["pending"], 1)
+
+        # Scenario 3: Student starts assessment + triggers advisory integrity event
+        app.dependency_overrides[get_current_user] = lambda: self.stu_1
+        session = self.client.post(f"/api/v1/student/jobs/{job_a}/assessment/start").json()
+        aid = session["assessment_id"]
+        self.client.post(
+            f"/api/v1/student/job-assessments/{aid}/integrity-events",
+            json={"event_type": "tab_hidden", "metadata": {"count": 1}},
+        )
+        r_in_prog = {a["job_id"]: a for a in self.client.get("/api/v1/student/applications").json()["applications"]}
+        self.assertEqual(r_in_prog[job_a]["assessment_status"], "pending")
+        self.assertTrue(r_in_prog[job_a]["assessment_in_progress"])
+
+        # Scenario 4: Student submits -> assessment_status=completed, application_status STAYS applied!
+        ans_24 = [{"question_id": q["id"], "selected_option": "A"} for q in session["questions"][:24]]
+        r_sub = self.client.post(
+            f"/api/v1/student/job-assessments/{aid}/submit",
+            json={"answers": ans_24},
+        )
+        self.assertEqual(r_sub.status_code, 200)
+        r_after = {a["job_id"]: a for a in self.client.get("/api/v1/student/applications").json()["applications"]}
+        self.assertEqual(r_after[job_a]["assessment_status"], "completed")
+        self.assertEqual(r_after[job_a]["application_status"], "applied")
+        self.assertEqual(r_after[job_a]["marks_obtained"], 24)
+        self.assertEqual(r_after[job_a]["total_marks"], 30)
+        self.assertEqual(r_after[job_a]["overall_score"], 80.0)
+        self.assertEqual(r_after[job_a]["result_band"], "PASS")
+
+        # Scenario 5: HR dashboard counts completed assessments from assessments table
+        app.dependency_overrides[get_current_user] = lambda: self.hr_a
+        dash = self.client.get("/api/v1/hr/dashboard/summary").json()
+        self.assertEqual(dash["stats"]["assessments_completed"], 1)
+
+        # Scenario 6: Advisory integrity events stay intact inside HR View Details
+        detail = self.client.get(f"/api/v1/hr/applicants/{app_id_a}").json()
+        self.assertEqual(detail["integrity_event_count"], 1)
+        self.assertEqual(detail["integrity_events"][0]["event_type"], "tab_hidden")
+
+        # Scenario 7: HR updates through ALL 11 canonical statuses; student sees each immediately
+        all_11 = [
+            "applied",
+            "under_review",
+            "review_completed",
+            "shortlisted",
+            "interview_scheduled",
+            "interview_completed",
+            "offer_extended",
+            "hired",
+            "rejected",
+            "withdrawn",
+            "application_closed",
+        ]
+        for st in all_11:
+            app.dependency_overrides[get_current_user] = lambda: self.hr_a
+            r_upd = self.client.patch(
+                f"/api/v1/hr/applicants/{app_id_a}/status",
+                json={"status": st},
+            )
+            self.assertEqual(r_upd.status_code, 200, f"failed for {st}: {r_upd.text}")
+            self.assertEqual(r_upd.json()["status"], st)
+
+            # Verify HR filter finds it cleanly
+            r_flt = self.client.get(f"/api/v1/hr/applicants?job_id={job_a}&status={st}")
+            self.assertEqual(r_flt.status_code, 200)
+            self.assertEqual(len(r_flt.json()["applicants"]), 1)
+
+            # Verify Student sees the exact same status while assessment remains completed + 24/30!
+            app.dependency_overrides[get_current_user] = lambda: self.stu_1
+            stu_row = next(
+                a for a in self.client.get("/api/v1/student/applications").json()["applications"]
+                if a["job_id"] == job_a
+            )
+            self.assertEqual(stu_row["application_status"], st)
+            self.assertEqual(stu_row["assessment_status"], "completed")
+            self.assertEqual(stu_row["marks_obtained"], 24)
+            self.assertEqual(stu_row["result_band"], "PASS")
+
+        # Scenario 8: Invalid status is rejected with 422
+        app.dependency_overrides[get_current_user] = lambda: self.hr_a
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/hr/applicants/{app_id_a}/status",
+                json={"status": "not_a_real_status"},
+            ).status_code,
+            422,
+        )
+
+        # Scenario 9: Cross-student isolation & RBAC
+        app.dependency_overrides[get_current_user] = lambda: self.stu_2
+        self.assertEqual(self.client.get("/api/v1/student/applications").json()["applications"], [])
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/hr/applicants/{app_id_a}/status",
+                json={"status": "hired"},
+            ).status_code,
+            403,
+        )
+
+        # Unauthorized HR B cannot modify HR A's applicant
+        app.dependency_overrides[get_current_user] = lambda: self.hr_b
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/hr/applicants/{app_id_a}/status",
+                json={"status": "rejected"},
+            ).status_code,
+            403,
+        )
+
+        # Scenario 10: Legacy DB enum rows normalize cleanly on both HR and Student endpoints
+        legacy_row = next(ap for ap in self.db.applicants if ap["id"] == app_id_a)
+        for legacy, expected in (
+            ("assessment_invited", "applied"),
+            ("assessment_completed", "applied"),
+            ("interview_invited", "interview_scheduled"),
+            ("screening", "under_review"),
+        ):
+            legacy_row["status"] = legacy
+            app.dependency_overrides[get_current_user] = lambda: self.stu_1
+            s_row = next(
+                a for a in self.client.get("/api/v1/student/applications").json()["applications"]
+                if a["job_id"] == job_a
+            )
+            self.assertEqual(s_row["application_status"], expected)
+            app.dependency_overrides[get_current_user] = lambda: self.hr_a
+            h_row = self.client.get(f"/api/v1/hr/applicants?job_id={job_a}").json()["applicants"][0]
+            self.assertEqual(h_row["status"], expected)
 
 
 if __name__ == "__main__":

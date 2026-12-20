@@ -35,6 +35,7 @@ from app.schemas.job_assessment import (
     JOB_ASSESSMENT_TOTAL_MARKS,
     ApplicantSortBy,
     ApplyForJobResponse,
+    AssessmentState,
     HRApplicantCompareResponse,
     HRApplicantDetailResponse,
     HRApplicantJobOption,
@@ -50,6 +51,8 @@ from app.schemas.job_assessment import (
     JobAssessmentStudentResultResponse,
     JobTemplateResponse,
     ReplaceSingleQuestionAIRequest,
+    StudentApplicationItem,
+    StudentApplicationsListResponse,
     TemplateOptionItem,
     TemplateQuestionInput,
     TemplateQuestionResponse,
@@ -228,6 +231,108 @@ _COMPLETION_MESSAGE = (
     "Your assessment has been submitted and recorded. "
     "The hiring team will review your results alongside your application."
 )
+
+# Phase 4 canonical 11 recruitment statuses: labels, student-safe descriptions,
+# timeline stage indices, and terminal flags.
+_LEGACY_STATUS_MAP: Dict[str, HRRecruitmentStatus] = {
+    "assessment_invited": "applied",
+    "assessment_completed": "applied",
+    "interview_invited": "interview_scheduled",
+    "screening": "under_review",
+}
+
+_STATUS_METADATA: Dict[HRRecruitmentStatus, Dict[str, Any]] = {
+    "applied": {
+        "label": "Applied",
+        "description": "Your application has been received.",
+        "stage": 0,
+        "terminal": False,
+    },
+    "under_review": {
+        "label": "Under Review",
+        "description": "HR is reviewing your application.",
+        "stage": 1,
+        "terminal": False,
+    },
+    "review_completed": {
+        "label": "Review Completed",
+        "description": "The hiring team has completed the initial review of your application.",
+        "stage": 2,
+        "terminal": False,
+    },
+    "shortlisted": {
+        "label": "Shortlisted",
+        "description": "You have been selected for the next recruitment stage.",
+        "stage": 3,
+        "terminal": False,
+    },
+    "interview_scheduled": {
+        "label": "Interview Scheduled",
+        "description": "Your interview has been arranged.",
+        "stage": 4,
+        "terminal": False,
+    },
+    "interview_completed": {
+        "label": "Interview Completed",
+        "description": "Your interview has been completed and is awaiting final evaluation.",
+        "stage": 5,
+        "terminal": False,
+    },
+    "offer_extended": {
+        "label": "Offer Extended",
+        "description": "The company has extended an employment offer.",
+        "stage": 6,
+        "terminal": False,
+    },
+    "hired": {
+        "label": "Hired",
+        "description": "Congratulations! You have been selected for this position.",
+        "stage": 7,
+        "terminal": True,
+    },
+    "rejected": {
+        "label": "Rejected",
+        "description": "Thank you for applying. The hiring team has decided not to move forward.",
+        "stage": -1,
+        "terminal": True,
+    },
+    "withdrawn": {
+        "label": "Withdrawn",
+        "description": "This application has been withdrawn from the hiring process.",
+        "stage": -1,
+        "terminal": True,
+    },
+    "application_closed": {
+        "label": "Application Closed",
+        "description": "This application is now closed for this position.",
+        "stage": -1,
+        "terminal": True,
+    },
+}
+
+
+def normalize_recruitment_status(raw: Optional[str]) -> HRRecruitmentStatus:
+    """Map legacy DB enum values cleanly onto the 11 canonical Phase 4 statuses."""
+    val = str(raw or "applied").strip().lower()
+    if val in _STATUS_METADATA:
+        return val  # type: ignore[return-value]
+    return _LEGACY_STATUS_MAP.get(val, "applied")
+
+
+def _derive_assessment_state(
+    assessment_required: bool, assessment_row: Optional[Dict[str, Any]]
+) -> Tuple[Optional[AssessmentState], bool]:
+    """Return independent (assessment_status, assessment_in_progress).
+
+    Assessment status is strictly binary when required: 'pending' or 'completed'.
+    It never alters recruitment/application status.
+    """
+    if not assessment_required:
+        return None, False
+    if assessment_row and assessment_row.get("status") in ("submitted", "evaluated"):
+        return "completed", False
+    in_progress = bool(assessment_row and assessment_row.get("status") == "in_progress")
+    return "pending", in_progress
 
 
 def _validate_uuid(raw: str, label: str = "id") -> str:
@@ -811,15 +916,18 @@ async def get_student_job_assessment_instructions(
         if raw_a:
             assessment_row = await _lazy_auto_finalize_if_overdue(db, raw_a)
 
-    app_status = str(applicant["status"]) if applicant else None
-    ass_status = str(assessment_row["status"]) if assessment_row else None
+    app_status = normalize_recruitment_status(applicant["status"]) if applicant else None
+    raw_app_status = str(applicant["status"]) if applicant else None
+    ass_status, _in_prog = (
+        _derive_assessment_state(True, assessment_row) if applicant else (None, False)
+    )
     already_started = bool(assessment_row)
-    result_available = ass_status in ("submitted", "evaluated")
+    result_available = ass_status == "completed"
     can_start = bool(
         applicant
-        and app_status in _ELIGIBLE_TO_START
+        and raw_app_status in _ELIGIBLE_TO_START
         and ready
-        and (not assessment_row or ass_status == "in_progress")
+        and (not assessment_row or assessment_row.get("status") == "in_progress")
     )
 
     return JobAssessmentInstructionsResponse(
@@ -1164,6 +1272,152 @@ async def record_integrity_event(
 
 
 # ---------------------------------------------------------------------------
+# Phase 4: Student "My Applications" Tracking (Strictly Student-Safe)
+# ---------------------------------------------------------------------------
+
+
+async def list_student_applications(
+    db: SupabaseClient, student_user_id: str
+) -> StudentApplicationsListResponse:
+    """Return every application submitted by the authenticated student only.
+
+    SECURITY: Never exposes HR-only notes, answer keys, question explanations,
+    integrity signals, or recruiter user IDs.
+    """
+    app_rows = await db.select_many(
+        "applicants",
+        filters={"student_user_id": f"eq.{student_user_id}"},
+        columns="id,job_id,student_user_id,status,assessment_id,applied_at,updated_by_hr_at",
+        order="applied_at.desc",
+    )
+    if not app_rows:
+        return StudentApplicationsListResponse(applications=[], total=0)
+
+    job_ids = sorted({str(a["job_id"]) for a in app_rows if a.get("job_id")})
+    jobs = (
+        await db.select_many(
+            "jobs",
+            filters={"id": f"in.({','.join(job_ids)})"},
+            columns="id,hr_user_id,title,assessment_required",
+        )
+        if job_ids
+        else []
+    )
+    job_map = {str(j["id"]): j for j in jobs}
+
+    hr_ids = sorted({str(j["hr_user_id"]) for j in jobs if j.get("hr_user_id")})
+    company_map: Dict[str, str] = {}
+    if hr_ids:
+        profiles = await db.select_many(
+            "hr_profiles",
+            filters={"user_id": f"in.({','.join(hr_ids)})"},
+            columns="user_id,company_name",
+        )
+        for p in profiles:
+            name = (p.get("company_name") or "").strip()
+            if name:
+                company_map[str(p["user_id"])] = name
+
+    assessment_ids = sorted(
+        {str(a["assessment_id"]) for a in app_rows if a.get("assessment_id")}
+    )
+    assessments_map: Dict[str, Dict[str, Any]] = {}
+    results_map: Dict[str, Dict[str, Any]] = {}
+    if assessment_ids:
+        a_rows = await db.select_many(
+            "assessments",
+            filters={
+                "id": f"in.({','.join(assessment_ids)})",
+                "student_user_id": f"eq.{student_user_id}",
+            },
+            columns=_ASSESSMENT_FIELDS,
+        )
+        for ar in a_rows:
+            finalized = await _lazy_auto_finalize_if_overdue(db, ar)
+            assessments_map[str(finalized["id"])] = finalized
+
+        res_rows = await db.select_many(
+            "assessment_results",
+            filters={
+                "assessment_id": f"in.({','.join(assessment_ids)})",
+                "student_user_id": f"eq.{student_user_id}",
+            },
+            columns="assessment_id,overall_score,marks_obtained,total_marks,result_band",
+        )
+        for rr in res_rows:
+            results_map[str(rr["assessment_id"])] = rr
+
+    items: List[StudentApplicationItem] = []
+    for a in app_rows:
+        jid = str(a.get("job_id") or "")
+        j_row = job_map.get(jid, {})
+        req_assessment = bool(j_row.get("assessment_required"))
+        aid = str(a["assessment_id"]) if a.get("assessment_id") else None
+        a_row = assessments_map.get(aid) if aid else None
+        r_row = results_map.get(aid) if aid else None
+
+        app_status = normalize_recruitment_status(a.get("status"))
+        meta = _STATUS_METADATA[app_status]
+        ass_status, ass_in_progress = _derive_assessment_state(req_assessment, a_row)
+
+        applied_at = _parse_dt(a.get("applied_at"))
+        updated_at = _parse_dt(a.get("updated_by_hr_at")) or applied_at
+        if a_row and a_row.get("submitted_at"):
+            sub_dt = _parse_dt(a_row.get("submitted_at"))
+            if sub_dt and (updated_at is None or sub_dt > updated_at):
+                updated_at = sub_dt
+
+        hr_id = str(j_row.get("hr_user_id") or "")
+        items.append(
+            StudentApplicationItem(
+                applicant_id=str(a["id"]),
+                job_id=jid,
+                job_title=str(j_row.get("title") or "Job Position"),
+                company_name=company_map.get(hr_id),
+                applied_at=applied_at,
+                updated_at=updated_at,
+                assessment_required=req_assessment,
+                assessment_id=aid,
+                assessment_status=ass_status,
+                assessment_in_progress=ass_in_progress,
+                marks_obtained=(
+                    int(r_row["marks_obtained"])
+                    if r_row and r_row.get("marks_obtained") is not None and ass_status == "completed"
+                    else None
+                ),
+                total_marks=(
+                    int(r_row["total_marks"])
+                    if r_row and r_row.get("total_marks") is not None and ass_status == "completed"
+                    else None
+                ),
+                overall_score=(
+                    float(r_row["overall_score"])
+                    if r_row and r_row.get("overall_score") is not None and ass_status == "completed"
+                    else None
+                ),
+                result_band=(
+                    str(r_row["result_band"])
+                    if r_row and r_row.get("result_band") and ass_status == "completed"
+                    else None
+                ),  # type: ignore[arg-type]
+                auto_submitted=bool(a_row.get("auto_submitted")) if a_row else False,
+                submitted_at=_parse_dt(a_row.get("submitted_at")) if a_row else None,
+                application_status=app_status,
+                status_label=meta["label"],
+                status_description=meta["description"],
+                timeline_stage=meta["stage"],
+                is_terminal=meta["terminal"],
+            )
+        )
+
+    items.sort(
+        key=lambda x: x.applied_at or datetime.min.replace(tzinfo=timezone.utc),
+        reverse=True,
+    )
+    return StudentApplicationsListResponse(applications=items, total=len(items))
+
+
+# ---------------------------------------------------------------------------
 # HR Applicants Dashboard, Filtering, Sorting, Comparison & Detailed Review
 # ---------------------------------------------------------------------------
 
@@ -1215,7 +1469,11 @@ async def list_hr_applicants(
     )
     if not applicants:
         return HRApplicantsListResponse(
-            applicants=[], total=0, counts_by_status={}, jobs=job_options
+            applicants=[],
+            total=0,
+            counts_by_status={},
+            counts_by_assessment={},
+            jobs=job_options,
         )
 
     student_ids = sorted({str(a["student_user_id"]) for a in applicants if a.get("student_user_id")})
@@ -1276,14 +1534,23 @@ async def list_hr_applicants(
 
     items: List[HRApplicantSummaryItem] = []
     counts_by_status: Dict[str, int] = {}
+    counts_by_assessment: Dict[str, int] = {"pending": 0, "completed": 0, "not_required": 0}
     for a in applicants:
         aid = str(a["assessment_id"]) if a.get("assessment_id") else None
         a_row = assessments_map.get(aid) if aid else None
         r_row = results_map.get(aid) if aid else None
         u_row = user_map.get(str(a["student_user_id"]), {})
         j_row = job_map.get(str(a["job_id"]), {})
-        st = str(a.get("status") or "applied")
+        req_assessment = bool(j_row.get("assessment_required"))
+        st = normalize_recruitment_status(a.get("status"))
+        ass_status, ass_in_progress = _derive_assessment_state(req_assessment, a_row)
         counts_by_status[st] = counts_by_status.get(st, 0) + 1
+        if ass_status == "completed":
+            counts_by_assessment["completed"] += 1
+        elif ass_status == "pending":
+            counts_by_assessment["pending"] += 1
+        else:
+            counts_by_assessment["not_required"] += 1
 
         items.append(
             HRApplicantSummaryItem(
@@ -1295,9 +1562,10 @@ async def list_hr_applicants(
                 applied_at=_parse_dt(a.get("applied_at")),
                 cv_available=bool(a.get("cv_storage_path")),
                 status=st,
-                assessment_required=bool(j_row.get("assessment_required")),
+                assessment_required=req_assessment,
                 assessment_id=aid,
-                assessment_status=str(a_row["status"]) if a_row else ("pending" if j_row.get("assessment_required") else None),
+                assessment_status=ass_status,
+                assessment_in_progress=ass_in_progress,
                 marks_obtained=int(r_row["marks_obtained"]) if r_row and r_row.get("marks_obtained") is not None else None,
                 total_marks=int(r_row["total_marks"]) if r_row and r_row.get("total_marks") is not None else None,
                 overall_score=float(r_row["overall_score"]) if r_row and r_row.get("overall_score") is not None else None,
@@ -1309,10 +1577,17 @@ async def list_hr_applicants(
             )
         )
 
-    # Apply filters
+    # Apply filters (normalize status filter so legacy aliases match cleanly too)
     filtered = items
     if status_filter and status_filter != "all":
-        filtered = [x for x in filtered if x.status == status_filter]
+        norm_filter = status_filter.strip().lower()
+        if norm_filter == "assessment_pending":
+            filtered = [x for x in filtered if x.assessment_status == "pending"]
+        elif norm_filter == "assessment_completed":
+            filtered = [x for x in filtered if x.assessment_status == "completed"]
+        else:
+            canonical_filter = normalize_recruitment_status(norm_filter)
+            filtered = [x for x in filtered if x.status == canonical_filter]
     if result_band and result_band != "all":
         filtered = [x for x in filtered if x.result_band == result_band.upper()]
     if search and search.strip():
@@ -1342,6 +1617,7 @@ async def list_hr_applicants(
         applicants=filtered,
         total=len(filtered),
         counts_by_status=counts_by_status,
+        counts_by_assessment=counts_by_assessment,
         jobs=job_options,
     )
 
@@ -1457,6 +1733,9 @@ async def get_hr_applicant_detail(
                         )
                     )
 
+    req_assessment = bool(job.get("assessment_required"))
+    detail_ass_status, detail_ass_in_progress = _derive_assessment_state(req_assessment, a_row)
+
     return HRApplicantDetailResponse(
         applicant_id=str(app_row["id"]),
         job_id=str(app_row["job_id"]),
@@ -1467,10 +1746,11 @@ async def get_hr_applicant_detail(
         cv_available=bool(cv_path),
         cv_signed_url=cv_signed_url,
         cv_signed_url_expires_in=cv_ttl,
-        status=str(app_row.get("status") or "applied"),
-        assessment_required=bool(job.get("assessment_required")),
+        status=normalize_recruitment_status(app_row.get("status")),
+        assessment_required=req_assessment,
         assessment_id=assessment_id,
-        assessment_status=str(a_row["status"]) if a_row else ("pending" if job.get("assessment_required") else None),
+        assessment_status=detail_ass_status,
+        assessment_in_progress=detail_ass_in_progress,
         marks_obtained=int(res_row["marks_obtained"]) if res_row and res_row.get("marks_obtained") is not None else None,
         total_marks=int(res_row["total_marks"]) if res_row and res_row.get("total_marks") is not None else None,
         overall_score=float(res_row["overall_score"]) if res_row and res_row.get("overall_score") is not None else None,

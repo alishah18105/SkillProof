@@ -20,6 +20,7 @@ from app.schemas.job_assessment import (
     JobAssessmentSessionResponse,
     JobAssessmentStudentResultResponse,
     JobAssessmentSubmitRequest,
+    StudentApplicationsListResponse,
 )
 from app.schemas.skills import (
     ConfirmSkillsRequest,
@@ -38,6 +39,7 @@ from app.services.job_assessment_service import (
     get_student_job_assessment_instructions,
     get_student_job_assessment_result,
     get_student_job_assessment_session,
+    list_student_applications,
     record_integrity_event,
     save_student_job_assessment_progress,
     start_student_job_assessment,
@@ -376,6 +378,20 @@ async def get_student_published_job(
     return await get_published_job_for_student(
         db, job_id, student_user_id=current_user.id
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Student "My Applications" Tracking
+# ---------------------------------------------------------------------------
+
+
+@router.get("/applications", response_model=StudentApplicationsListResponse)
+async def list_student_applications_endpoint(
+    current_user: UserProfile = Depends(require_student),
+    db: SupabaseClient = Depends(get_supabase_client),
+) -> StudentApplicationsListResponse:
+    """Return all job applications owned by the authenticated student only."""
+    return await list_student_applications(db, current_user.id)
 
 
 # ---------------------------------------------------------------------------

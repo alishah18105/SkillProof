@@ -22,12 +22,19 @@ IntegrityEventType = Literal[
     "fullscreen_exit",
     "fullscreen_entered",
 ]
+AssessmentState = Literal["pending", "completed"]
 HRRecruitmentStatus = Literal[
+    "applied",
     "under_review",
+    "review_completed",
     "shortlisted",
-    "interview_invited",
-    "rejected",
+    "interview_scheduled",
+    "interview_completed",
+    "offer_extended",
     "hired",
+    "rejected",
+    "withdrawn",
+    "application_closed",
 ]
 ApplicantSortBy = Literal["applied_desc", "score_desc", "score_asc", "name_asc"]
 
@@ -231,7 +238,8 @@ class HRApplicantSummaryItem(BaseModel):
     status: str
     assessment_required: bool = False
     assessment_id: Optional[str] = None
-    assessment_status: Optional[str] = None
+    assessment_status: Optional[AssessmentState] = None
+    assessment_in_progress: bool = False
     marks_obtained: Optional[int] = None
     total_marks: Optional[int] = None
     overall_score: Optional[float] = None
@@ -252,7 +260,48 @@ class HRApplicantsListResponse(BaseModel):
     applicants: List[HRApplicantSummaryItem]
     total: int
     counts_by_status: Dict[str, int] = Field(default_factory=dict)
+    counts_by_assessment: Dict[str, int] = Field(default_factory=dict)
     jobs: List[HRApplicantJobOption] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Student "My Applications" Tracking (Strictly Student-Safe)
+# ---------------------------------------------------------------------------
+
+
+class StudentApplicationItem(BaseModel):
+    """Student-facing application tracking summary.
+
+    SECURITY: Never includes HR-only evaluation notes, answer keys,
+    question reviews, integrity events, or recruiter user IDs.
+    """
+
+    applicant_id: str
+    job_id: str
+    job_title: str
+    company_name: Optional[str] = None
+    applied_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+    assessment_required: bool = False
+    assessment_id: Optional[str] = None
+    assessment_status: Optional[AssessmentState] = None
+    assessment_in_progress: bool = False
+    marks_obtained: Optional[int] = None
+    total_marks: Optional[int] = None
+    overall_score: Optional[float] = None
+    result_band: Optional[ResultBand] = None
+    auto_submitted: bool = False
+    submitted_at: Optional[datetime] = None
+    application_status: HRRecruitmentStatus
+    status_label: str
+    status_description: str
+    timeline_stage: int = 0
+    is_terminal: bool = False
+
+
+class StudentApplicationsListResponse(BaseModel):
+    applications: List[StudentApplicationItem] = Field(default_factory=list)
+    total: int = 0
 
 
 class HRIntegrityEventItem(BaseModel):

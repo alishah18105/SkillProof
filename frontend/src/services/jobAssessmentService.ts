@@ -13,6 +13,7 @@ import type {
   JobAssessmentStudentResult,
   JobTemplateResponse,
   OptionKey,
+  StudentApplicationsListResponse,
   TemplateQuestionInput,
 } from "@/types/jobAssessment";
 
@@ -109,8 +110,12 @@ export async function compareHRApplicants(
 }
 
 // ---------------------------------------------------------------------------
-// Student Job Application & Timed Job Assessment
+// Student "My Applications", Job Application & Timed Job Assessment
 // ---------------------------------------------------------------------------
+
+export async function listStudentApplications(): Promise<StudentApplicationsListResponse> {
+  return apiClient.get<StudentApplicationsListResponse>("/student/applications");
+}
 
 export async function applyForStudentJob(
   jobId: string,

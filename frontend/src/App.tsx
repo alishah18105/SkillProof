@@ -16,6 +16,7 @@ import { HRLandingPage } from "@/modules/hr/HRLandingPage";
 import { AssessmentResultPage } from "@/modules/student/AssessmentResultPage";
 import { JobAssessmentInstructionsPage } from "@/modules/student/JobAssessmentInstructionsPage";
 import { JobAssessmentResultPage } from "@/modules/student/JobAssessmentResultPage";
+import { StudentApplicationsPage } from "@/modules/student/StudentApplicationsPage";
 import { StudentAssessmentsPage } from "@/modules/student/StudentAssessmentsPage";
 import { TakeAssessmentPage } from "@/modules/student/TakeAssessmentPage";
 import { TakeJobAssessmentPage } from "@/modules/student/TakeJobAssessmentPage";
@@ -54,6 +55,7 @@ export function App() {
             <Route element={<ProtectedRoute allowedRole="student" />}>
               <Route path="/student/dashboard" element={<StudentDashboardPage />} />
               <Route path="/student/jobs" element={<StudentJobsPage />} />
+              <Route path="/student/applications" element={<StudentApplicationsPage />} />
               <Route path="/student/jobs/:jobId/assessment" element={<JobAssessmentInstructionsPage />} />
               <Route path="/student/job-assessments/:assessmentId/take" element={<TakeJobAssessmentPage />} />
               <Route path="/student/job-assessments/:assessmentId/result" element={<JobAssessmentResultPage />} />
