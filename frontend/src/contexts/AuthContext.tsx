@@ -99,6 +99,11 @@ function savePendingRedirect(payload: PendingGoogleRedirect): void {
   }
 }
 
+function logAuthDiag(event: string, meta?: Record<string, string | number | boolean | null>): void {
+  // Safe diagnostic logging: NEVER log tokens, passwords, emails, or invite codes.
+  console.info(`[SkillProof Auth] ${event}`, meta ?? {});
+}
+
 function consumePendingRedirect(): PendingGoogleRedirect | null {
   try {
     const raw = sessionStorage.getItem(PENDING_REDIRECT_KEY);
@@ -224,13 +229,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const serverProfile = await fetchMyProfile(token);
         setProfile(serverProfile);
         setAuthError(null);
+        logAuthDiag("profile_resolved", { role: serverProfile.role });
         return serverProfile;
       } catch (err) {
         setProfile(null);
         if (err instanceof ApiError && err.status === 404) {
+          logAuthDiag("profile_not_found_404", {});
           // Authenticated in Firebase, but no SkillProof profile row yet.
           return null;
         }
+        logAuthDiag("profile_fetch_failed", {
+          status: err instanceof ApiError ? err.status : null,
+          code: err instanceof ApiError ? err.code : getFirebaseErrorCode(err),
+        });
         setAuthError(mapFirebaseError(err));
         return null;
       }
@@ -336,30 +347,73 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       redirectTaskRef.current = (async () => {
         try {
           const result = await getRedirectResult(firebaseAuth);
-          if (result?.user) {
-            const pending = consumePendingRedirect();
+          // Wait for persisted auth hydration so currentUser is authoritative.
+          if (typeof firebaseAuth.authStateReady === "function") {
+            await firebaseAuth.authStateReady();
+          }
+          const hasResultUser = Boolean(result?.user);
+          const hasLiveUser = Boolean(firebaseAuth.currentUser);
+          const pending = consumePendingRedirect();
+
+          logAuthDiag("redirect_result_checked", {
+            hasResultUser,
+            hasLiveUser,
+            hadPendingIntent: Boolean(pending),
+            pendingMode: pending?.mode ?? null,
+            pendingRole: pending?.mode === "login" ? pending.expectedRole : pending?.mode === "hr_register" ? "hr" : null,
+          });
+
+          const redirectUser = result?.user ?? (pending ? firebaseAuth.currentUser : null);
+
+          if (redirectUser && pending) {
             try {
-              if (pending?.mode === "hr_register") {
-                await completeGoogleHRRegister(result.user, pending);
-              } else if (pending?.mode === "login") {
-                await completeGoogleLogin(result.user, pending.expectedRole);
+              if (pending.mode === "hr_register") {
+                await completeGoogleHRRegister(redirectUser, pending);
               } else {
-                // No pending intent metadata (e.g. expired/cleared): sync only, never auto-assign role.
-                if (mountedRef.current) setFirebaseUser(result.user);
-                await syncProfileFromBackend(result.user);
+                await completeGoogleLogin(redirectUser, pending.expectedRole);
               }
-              redirectFinalizedUidRef.current = result.user.uid;
+              redirectFinalizedUidRef.current = redirectUser.uid;
+              logAuthDiag("redirect_auth_completed", {
+                mode: pending.mode,
+                expectedRole: pending.mode === "login" ? pending.expectedRole : "hr",
+              });
             } catch (err) {
+              logAuthDiag("redirect_role_or_backend_failed", {
+                code: err instanceof ApiError ? err.code : getFirebaseErrorCode(err),
+              });
               if (mountedRef.current) {
                 setAuthError(mapFirebaseError(err));
               }
             }
-          } else {
-            // No redirect user returned; clear any stale intent so it cannot trigger later.
-            clearPendingRedirect();
+          } else if (result?.user && !pending) {
+            // No pending intent metadata (e.g. expired/cleared): sync only, never auto-assign role.
+            logAuthDiag("redirect_user_without_pending_intent", {});
+            if (mountedRef.current) setFirebaseUser(result.user);
+            await syncProfileFromBackend(result.user);
+            redirectFinalizedUidRef.current = result.user.uid;
+          } else if (pending && !redirectUser) {
+            // Returned from redirect with intent set, but browser dropped auth state
+            // (classic cross-origin third-party storage partitioning on Chrome/Safari).
+            const crossOrigin =
+              typeof window !== "undefined" &&
+              firebaseAuth.config.authDomain &&
+              firebaseAuth.config.authDomain !== window.location.hostname;
+            logAuthDiag("redirect_returned_empty_user", {
+              crossOriginAuthDomain: Boolean(crossOrigin),
+            });
+            if (mountedRef.current) {
+              setAuthError(
+                crossOrigin
+                  ? "Google sign-in redirect did not restore a session because the browser partitioned cross-origin auth storage. Please allow popups for this site and try again, or finish configuring the same-origin authDomain proxy."
+                  : "Google sign-in redirect did not return an authenticated session. Please try signing in again."
+              );
+            }
           }
         } catch (err) {
           clearPendingRedirect();
+          logAuthDiag("redirect_result_error", {
+            code: getFirebaseErrorCode(err),
+          });
           if (mountedRef.current) {
             setAuthError(
               `Google redirect sign-in failed: ${mapFirebaseError(err)}`
@@ -376,6 +430,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       // Read live auth user in case the redirect handler signed out due to role mismatch.
       const effectiveUser = firebaseAuth.currentUser ?? null;
+      logAuthDiag("auth_state_changed", {
+        callbackHasUser: Boolean(user),
+        liveHasUser: Boolean(effectiveUser),
+      });
+
       if (!effectiveUser) {
         redirectFinalizedUidRef.current = null;
         setFirebaseUser(null);
@@ -537,6 +596,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return await completeGoogleLogin(cred.user, expectedRole);
       } catch (err) {
         if (getFirebaseErrorCode(err) === "auth/popup-blocked") {
+          logAuthDiag("popup_blocked_falling_back_to_redirect", {
+            mode: "login",
+            expectedRole,
+          });
           savePendingRedirect({
             mode: "login",
             expectedRole,
@@ -584,6 +647,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return await completeGoogleHRRegister(cred.user, extra);
       } catch (err) {
         if (getFirebaseErrorCode(err) === "auth/popup-blocked") {
+          logAuthDiag("popup_blocked_falling_back_to_redirect", {
+            mode: "hr_register",
+            expectedRole: "hr",
+          });
           savePendingRedirect({
             mode: "hr_register",
             companyName: extra.companyName,

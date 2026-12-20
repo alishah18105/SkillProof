@@ -2,6 +2,14 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     {
+      "source": "/__/auth/:match*",
+      "destination": "https://skillproof-6fbb6.firebaseapp.com/__/auth/:match*"
+    },
+    {
+      "source": "/__/firebase/init.json",
+      "destination": "https://skillproof-6fbb6.firebaseapp.com/__/firebase/init.json"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
