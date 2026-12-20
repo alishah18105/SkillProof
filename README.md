@@ -1,131 +1,102 @@
-# SkillProof — Phase 1 Foundation & Setup Guide
+# SkillProof
+### AI-Powered Skill Assessment & Recruitment Platform
 
-> **"Don't just claim your skills. Prove them."**
+**SkillProof** is an AI-powered platform designed to make recruitment more structured, efficient, and skill-focused. It connects students and job applicants with recruiters through AI-powered CV analysis, skill extraction, job matching, technical assessments, and candidate evaluation.
 
-AI-powered skill assessment and recruitment platform with separate **Student** and **HR** portals backed by **Firebase Authentication**, **FastAPI**, **Supabase PostgreSQL**, and **private Supabase Storage**.
+The platform helps students showcase their skills and apply for relevant opportunities while enabling HR professionals to evaluate candidates through structured, evidence-based assessments.
 
-## Current Architecture
+---
 
-- **Frontend:** React + Vite + Tailwind CSS + Shadcn-style UI (`@rollup/wasm-node` override for Windows compatibility)
-- **Backend:** Python + FastAPI (verifies Firebase ID tokens & enforces RBAC)
-- **Authentication:** Firebase Authentication (Email/Password + Google Sign-In)
-- **Database:** Supabase PostgreSQL (RLS enabled, accessed strictly by FastAPI via `SUPABASE_SECRET_KEY` / legacy `service_role`)
-- **File Storage:** Private Supabase Storage bucket (`skillproof-documents`) routed exclusively through FastAPI with short-lived signed URLs
-- **Security:** Firebase App Check (ready, currently `APP_CHECK_ENFORCED=false` until reCAPTCHA Enterprise is configured)
-- **AI (Gemini):** Configured with official `google-genai` SDK and default model `gemini-3.6-flash` (`GEMINI_MODEL`)
+## 🚀 Key Features
 
-## Repository Structure
+### 👨‍🎓 Student Portal
+- Student registration and secure authentication.
+- Profile management and CV upload.
+- AI-powered CV parsing and skill extraction.
+- Review, edit, add, remove, and confirm extracted skills.
+- Skill evidence categorization.
+- AI-powered skill self-assessments.
+- Assessment scores, strengths, weaknesses, and recommendations.
+- Browse job opportunities and view skill match percentages.
+- Apply for jobs and complete job-specific assessments.
+- My Applications dashboard to track application status, assessment results, and recruitment progress.
 
-```text
-SkillProof/
-├── .github/workflows/ci.yml    # Linux CI: backend tests, tsc, Vite build
-├── frontend/                   # React + Vite + Tailwind CSS + Shadcn/UI
-│   ├── src/
-│   │   ├── components/
-│   │   │   ├── layout/         # PortalShell, AuthLayout, ThemeToggle, BrandLogo
-│   │   │   ├── routing/        # ProtectedRoute, GuestRoute
-│   │   │   └── ui/             # Reusable UI primitives
-│   │   ├── contexts/           # AuthContext, ThemeContext
-│   │   ├── lib/                # firebase.ts, api.ts, utils.ts
-│   │   ├── modules/
-│   │   │   ├── auth/           # Login, Register (Student & HR), Forgot/Reset Password
-│   │   │   ├── student/        # Student portal pages (independent team module)
-│   │   │   └── hr/             # HR portal pages (independent team module)
-│   │   ├── pages/              # Unauthorized & NotFound pages
-│   │   └── services/           # authService.ts, studentService.ts, storage.ts
-│   ├── .env.example
-│   └── components.json
-├── backend/                    # Python FastAPI backend
-│   ├── Dockerfile              # Cloud Run container definition
-│   ├── app/
-│   │   ├── api/
-│   │   │   ├── deps.py         # Firebase ID token, App Check & RBAC dependencies
-│   │   │   └── routes/         # health, auth, student (incl. CV), hr, assessments, ai
-│   │   ├── core/               # config.py, security.py, errors.py
-│   │   ├── db/                 # supabase.py (backend-only privileged key client)
-│   │   ├── schemas/            # Pydantic request/response models
-│   │   └── services/           # auth_service.py, storage_service.py
-│   ├── tests/                  # Unit & mocked CV lifecycle tests
-│   ├── .env.example
-│   └── requirements.txt
-├── supabase/
-│   ├── schema.sql              # Initial PostgreSQL schema (RLS + service_role GRANTs)
-│   └── migrations/             # Incremental SQL migrations
-├── firebase/
-│   └── storage.rules           # LEGACY / unused (replaced by Supabase Storage)
-├── firebase.json               # Firebase Hosting SPA configuration
-├── .firebaserc                 # Firebase project alias (skillproof-6fbb6)
-└── docs/
-    └── ARCHITECTURE.md         # Team ownership & extension guide
-```
+### 👩‍💼 HR / Recruiter Portal
+- HR registration and authentication.
+- Create, edit, publish, close, reopen, archive, and delete eligible job postings.
+- Define required and optional skills.
+- AI-generated job-specific MCQ assessments.
+- Review, edit, replace, and approve assessment questions.
+- View applicant profiles and CVs.
+- Evaluate assessment scores and candidate performance.
+- Compare applicants.
+- Review assessment integrity events.
+- Manage recruitment statuses, from application submission to final hiring decisions.
 
-## Quick Start
+### 🤖 AI-Powered Capabilities
+- CV information extraction using Google Gemini.
+- Automated skill identification and categorization.
+- Skill-based job matching.
+- AI-generated multiple-choice assessment questions.
+- Skill-related assessment feedback and recommendations.
 
-### 1. Supabase PostgreSQL & Storage Setup
-1. Open **Supabase SQL Editor** and run [`supabase/schema.sql`](supabase/schema.sql).
-2. If your project was created before `GRANT` statements were added, run [`supabase/migrations/20261219_grant_service_role.sql`](supabase/migrations/20261219_grant_service_role.sql).
-3. Create a **private** Storage bucket named `skillproof-documents` (`public = false`).
-4. Copy `Project URL` and your **Secret Key** (`sb_secret_...`, or legacy `service_role` key) — **backend only, never put in `frontend/.env`**.
+### 📝 Assessment System
+- Separate student self-assessments and HR-assigned job assessments.
+- Multiple-choice questions with four options.
+- Automatic backend scoring.
+- Job assessment: 30 questions, 15-minute duration, and 30 total marks.
+- Assessment progress saving and resume support.
+- Assessment integrity monitoring.
+- Separate assessment results and recruitment statuses.
 
-### 2. Firebase Setup
-1. In Firebase Console (`skillproof-6fbb6`), enable **Authentication → Sign-in method**: Email/Password and Google.
-2. Generate a **Service Account private key JSON** under **Project settings → Service accounts**. Save it outside Git (e.g. `backend/secrets/` which is gitignored) and reference it via `FIREBASE_CREDENTIALS_PATH` (or `FIREBASE_CREDENTIALS_JSON` in Cloud Run).
-3. Ensure `localhost` and any deployed Hosting domain are listed under **Authentication → Settings → Authorized domains**.
+---
 
-### 3. Backend Setup (FastAPI + Gemini)
-1. Clone the repository and move into `backend/`:
-   ```bash
-   git clone https://github.com/alishah18105/SkillProof.git
-   cd SkillProof/backend
-   ```
-2. Create a virtual environment and install backend dependencies:
-   ```powershell
-   python -m venv .venv
-   .venv\Scripts\Activate.ps1    # macOS/Linux: source .venv/bin/activate
-   pip install -r requirements.txt
-   ```
-3. Create your local `backend/.env` from `backend/.env.example`:
-   ```powershell
-   copy .env.example .env        # macOS/Linux: cp .env.example .env
-   ```
-4. Fill in your own local values in `backend/.env` (never commit this file):
-   - `FIREBASE_PROJECT_ID` and `FIREBASE_CREDENTIALS_PATH`
-   - `SUPABASE_URL`, `SUPABASE_SECRET_KEY` (or legacy `SUPABASE_SERVICE_ROLE_KEY`), `SUPABASE_STORAGE_BUCKET`
-   - `HR_INVITE_CODE`
-   - **`GEMINI_API_KEY`** (your personal Gemini API key; `GEMINI_MODEL` defaults to `gemini-3.6-flash`)
-5. Verify Gemini API connectivity using the backend-only diagnostic script:
-   ```powershell
-   python scripts/test_gemini.py
-   ```
-6. Start the FastAPI server:
-   ```powershell
-   uvicorn app.main:app --reload --port 8000
-   ```
-- API Docs: `http://localhost:8000/docs`
-- Health Check: `http://localhost:8000/api/v1/health`
+## 🛠️ Technology Stack
 
-### 4. Frontend Setup (React + Vite)
-```powershell
-cd frontend
-npm install
-copy .env.example .env   # fill in VITE_FIREBASE_* and VITE_API_BASE_URL
-npm run dev
-```
-- Student Portal: `http://localhost:5173/`
-- HR Portal: `http://localhost:5173/hr`
+| Category | Technologies |
+|---|---|
+| Frontend | React, TypeScript, Vite |
+| Backend | Python, FastAPI |
+| Database | Supabase, PostgreSQL |
+| Authentication | Firebase Authentication, Google Authentication |
+| AI Integration | Google Gemini API |
+| Version Control | Git, GitHub |
+| Frontend Deployment | Vercel |
+| Backend Deployment | Render |
 
-> **Windows note:** `frontend/package.json` includes an official `"overrides": { "rollup": "npm:@rollup/wasm-node@4.71.1" }` entry so Vite runs cleanly on Windows hosts where Application Control blocks unsigned native Rollup `.node` binaries.
+---
 
-## Trusted Role Assignment & Security
+## 🏗️ System Overview
 
-- **Student registration** (`POST /api/v1/auth/register/student`): assigns `student` server-side in Supabase PostgreSQL and Firebase custom claims.
-- **HR registration** (`POST /api/v1/auth/register/hr`): requires a matching `HR_INVITE_CODE`, an unused SHA-256 hashed row in `public.hr_invitations`, or a **verified** email matching `HR_ALLOWED_EMAIL_DOMAINS`.
-- **Google Sign-In:** never auto-grants `hr` access. Users signing into `/hr/login` must already have `role = 'hr'` verified by FastAPI.
-- **Private CV Uploads:** validated by extension (`.pdf`, `.doc`, `.docx`), MIME type, magic bytes, and size (≤ 5 MB), stored under `users/{uid}/documents/{uuid}-{filename}` in private Supabase Storage, and served via short-lived signed URLs.
+SkillProof provides two primary portals:
 
-## Team Module Ownership
+- **Student Portal:** Enables applicants to manage their profiles, showcase skills, complete assessments, explore job opportunities, and track applications.
+- **HR Portal:** Enables recruiters to publish jobs, generate assessments, evaluate candidates, compare applicants, and manage recruitment workflows.
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for independent workstreams:
-1. **Student Module** (`frontend/src/modules/student/`, `backend/app/api/routes/student.py`)
-2. **HR Module** (`frontend/src/modules/hr/`, `backend/app/api/routes/hr.py`)
-3. **AI & Assessment Engine** (`backend/app/api/routes/assessments.py`, `backend/app/api/routes/ai.py`)
+The React frontend communicates with the FastAPI backend, which handles application logic and integrates with Supabase, Firebase Authentication, and Google Gemini.
+
+---
+
+## 🔗 Project Links
+
+- **Live Application:** https://skillproof-virid-kappa.vercel.app/
+- **Backend API (Render):** https://skillproof-1-p9iu.onrender.com
+- **API Documentation (Swagger):** https://skillproof-1-p9iu.onrender.com/docs
+- **Backend Health Check:** https://skillproof-1-p9iu.onrender.com/api/v1/health
+- **GitHub Repository:** https://github.com/alishah18105/SkillProof
+
+---
+
+## 🎯 Project Objective
+
+Our goal with SkillProof is to bridge the gap between claimed skills and demonstrated abilities through AI-powered skill extraction, structured assessments, and transparent recruitment workflows.
+
+**SkillProof – Proving Skills Beyond the CV.**
+
+---
+
+## 👨‍💻 Development & Training
+
+Developed as part of the **Pak Angel's Generative and Agentic AI Training – Midterm Hackathon**.
+
+*An educational project focused on applying Generative AI and AI-powered automation to real-world recruitment challenges.*
